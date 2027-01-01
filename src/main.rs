@@ -11,6 +11,7 @@ mod media;
 mod meta;
 mod mpv;
 mod names;
+mod peek;
 mod rows;
 mod shelf;
 mod store;

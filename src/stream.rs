@@ -4,6 +4,10 @@
 //! stretch at a time, and says how far it got. [`Hub`] remembers every stretch seen, so a jump to
 //! the index at the end of a file and back costs nothing twice, and [`Stream`] points TDLib at the
 //! next gap, a bounded distance ahead: a paused or abandoned video does not pull in its whole file.
+//!
+//! The pictures over the seek bar read the same file somewhere else. TDLib writes at one place
+//! only, so they get what is on disk, and borrow the download for a moment when playback has
+//! enough in reserve. A reader that runs dry takes it back at once.
 
 use std::collections::HashMap;
 use std::ffi::{c_char, c_int, c_void, CStr};
@@ -31,6 +35,12 @@ const NEAR: u64 = MB;
 /// A request that got nothing is repeated after this long.
 const ASK_AGAIN: Duration = Duration::from_secs(4);
 const PRIORITY: i32 = 32;
+/// What a look elsewhere asks for at a time: about one keyframe of a large video.
+const LOOK: u64 = 2 * MB;
+/// The longest it may keep the download.
+const LENT: Duration = Duration::from_secs(4);
+/// The share of the distance ahead that playback must have on disk for that: eleven seconds.
+const RESERVE: u64 = 16;
 
 /// The stretches of a file that are on disk, in order and never touching.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -57,10 +67,6 @@ impl Ranges {
     /// Where the stretch that holds `at` ends, or `at` itself when it is not on disk.
     pub fn end_from(&self, at: u64) -> u64 {
         self.0.iter().find(|&&(s, e)| s <= at && at < e).map_or(at, |r| r.1)
-    }
-
-    pub fn iter(&self) -> impl Iterator<Item = &(u64, u64)> {
-        self.0.iter()
     }
 }
 
@@ -138,6 +144,16 @@ pub struct Hub {
     /// Counts the news, so a reader that looked just before some arrived does not sleep on it.
     count: AtomicU64,
     source: Mutex<Option<Arc<dyn Source>>>,
+    /// The video that plays: its file, where it is read, and how far ahead it is kept.
+    reading: Mutex<Option<(i32, u64, u64)>>,
+    /// Until when its download is lent to a look elsewhere.
+    lent: Mutex<Option<Instant>>,
+    /// Counts the places looked at, so a read for one that nobody wants any more gives up.
+    look: AtomicU64,
+    /// Whether the last of them was looked at for long enough to fetch something for it.
+    earnest: AtomicBool,
+    /// Whether a read for a look was turned away, so what it shows may be of somewhere else.
+    missed: AtomicBool,
 }
 
 impl Hub {
@@ -173,6 +189,50 @@ impl Hub {
         self.news.notify_all();
     }
 
+    /// Another place is to be looked at: reads for the last one end.
+    pub fn look(&self) {
+        self.earnest.store(false, Ordering::Release);
+        self.look.fetch_add(1, Ordering::AcqRel);
+        let _files = self.files.lock();
+        self.tell();
+    }
+
+    /// Whether a read for a look came back empty since this was last asked.
+    pub fn missed(&self) -> bool {
+        self.missed.swap(false, Ordering::AcqRel)
+    }
+
+    pub fn look_in_earnest(&self) {
+        self.earnest.store(true, Ordering::Release);
+        let _files = self.files.lock();
+        self.tell();
+    }
+
+    /// Whether playback can do without the download for a moment.
+    fn spare(&self, id: i32, state: &FileState) -> bool {
+        let Some((_, pos, ahead)) = self.reading.lock().filter(|r| r.0 == id) else { return true };
+        let end = state.ranges.end_from(pos);
+        end >= state.size || end - pos >= ahead / RESERVE
+    }
+
+    fn is_lent(&self) -> bool {
+        self.lent.lock().is_some_and(|until| until > Instant::now())
+    }
+
+    /// The look is over: the download goes back to where playback needs it.
+    pub fn give_back(self: &Arc<Self>, id: i32) {
+        if self.lent.lock().take().is_none() {
+            return;
+        }
+        let Some((_, pos, ahead)) = self.reading.lock().filter(|r| r.0 == id) else { return };
+        let (Some(state), Some(source)) = (self.get(id), self.source()) else { return };
+        let end = state.ranges.end_from(pos);
+        if !state.complete && end < state.size && end - pos < ahead {
+            let hub = self.clone();
+            source.download(id, end, ahead.min(state.size - end), Box::new(move |e| hub.fail(id, e)));
+        }
+    }
+
     pub fn forget(&self) {
         self.files.lock().clear();
         *self.source.lock() = None;
@@ -187,6 +247,8 @@ pub struct Stream {
     size: u64,
     ahead: u64,
     cancelled: AtomicBool,
+    /// It looks elsewhere in a video that plays, and must not get in its way.
+    aside: bool,
     at: Mutex<Cursor>,
 }
 
@@ -202,7 +264,7 @@ struct Cursor {
 }
 
 impl Stream {
-    pub fn open(hub: &Arc<Hub>, id: i32, seconds: u64) -> Option<Stream> {
+    pub fn open(hub: &Arc<Hub>, id: i32, seconds: u64, aside: bool) -> Option<Stream> {
         let size = hub.get(id)?.size;
         let source = hub.source()?;
         if size == 0 {
@@ -212,7 +274,11 @@ impl Stream {
             0 => AHEAD_UNKNOWN,
             s => (size / s).saturating_mul(AHEAD_SECONDS).clamp(AHEAD_MIN, AHEAD_MAX),
         };
-        Some(Stream { hub: hub.clone(), source, id, size, ahead, cancelled: AtomicBool::new(false), at: Default::default() })
+        if !aside {
+            *hub.reading.lock() = Some((id, 0, ahead));
+            *hub.lent.lock() = None;
+        }
+        Some(Stream { hub: hub.clone(), source, id, size, ahead, cancelled: AtomicBool::new(false), aside, at: Default::default() })
     }
 
     pub fn seek(&self, to: i64) -> i64 {
@@ -236,8 +302,11 @@ impl Stream {
         if at.pos >= self.size || buf.is_empty() {
             return 0;
         }
+        let look = self.hub.look.load(Ordering::Acquire);
+        let mut since = None;
         loop {
-            if self.cancelled.load(Ordering::Acquire) {
+            if self.cancelled.load(Ordering::Acquire) || self.aside && look != self.hub.look.load(Ordering::Acquire) {
+                self.hub.missed.fetch_or(self.aside, Ordering::AcqRel);
                 return -1;
             }
             let seen = self.hub.count.load(Ordering::Acquire);
@@ -249,7 +318,10 @@ impl Stream {
                         at.failures = 0;
                         at.pos += n as u64;
                         let pos = at.pos;
-                        self.look_ahead(&mut at, &state, pos, end);
+                        if !self.aside {
+                            *self.hub.reading.lock() = Some((self.id, pos, self.ahead));
+                            self.look_ahead(&mut at, &state, pos, end);
+                        }
                         return n as i64;
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -296,6 +368,14 @@ impl Stream {
                     continue;
                 }
             }
+            if self.aside {
+                if !self.borrow(&state, pos, &mut since) {
+                    self.hub.missed.store(true, Ordering::Release);
+                    return -1;
+                }
+                self.pause(Some(seen), Duration::from_millis(100));
+                continue;
+            }
             if state.error.is_some() && at.asked.is_some_and(|(p, t)| p == pos && t.elapsed() < ASK_AGAIN) {
                 at.failures += 1;
                 if at.failures > 5 {
@@ -328,20 +408,47 @@ impl Stream {
         at.file.as_ref().expect("just opened").1.seek_read(&mut buf[..n], at.pos)
     }
 
+    /// Has the download come to `pos` for a look, if playback can spare it. Returns whether to
+    /// go on waiting.
+    fn borrow(&self, state: &FileState, pos: u64, since: &mut Option<Instant>) -> bool {
+        // A pointer on its way along the bar fetches nothing.
+        if !self.hub.earnest.load(Ordering::Acquire) {
+            return true;
+        }
+        let Some(begun) = *since else {
+            if !self.hub.spare(self.id, state) {
+                return false;
+            }
+            *since = Some(Instant::now());
+            *self.hub.lent.lock() = Some(Instant::now() + LENT);
+            let coming = state.active && state.offset <= pos && pos <= state.offset + state.prefix + NEAR;
+            if !coming {
+                let (hub, id) = (self.hub.clone(), self.id);
+                self.source.download(id, pos, LOOK.min(self.size - pos), Box::new(move |e| hub.fail(id, e)));
+            }
+            return true;
+        };
+        let refused = state.error.is_some() && begun.elapsed() > Duration::from_millis(300);
+        // Not lent any more: playback took it back, or it was long enough.
+        !refused && self.hub.is_lent()
+    }
+
     /// Points TDLib at `pos`, unless it is about to get there by itself.
     fn want(&self, at: &mut Cursor, state: &FileState, pos: u64) {
         let front = state.offset + state.prefix;
         let coming = state.active && state.offset <= pos && pos <= front + NEAR;
         let waiting = at.asked.is_some_and(|(p, t)| p == pos && t.elapsed() < ASK_AGAIN);
-        if coming || waiting || state.complete {
+        if state.complete || coming || waiting && !self.hub.is_lent() {
             return;
         }
+        // Running dry goes before any look elsewhere.
+        *self.hub.lent.lock() = None;
         self.ask(at, pos);
     }
 
     /// With less than half the distance ahead left, asks for the next stretch.
     fn look_ahead(&self, at: &mut Cursor, state: &FileState, pos: u64, end: u64) {
-        if state.complete || end >= self.size || end - pos >= self.ahead / 2 {
+        if state.complete || end >= self.size || end - pos >= self.ahead / 2 || self.hub.is_lent() {
             return;
         }
         let front = state.offset + state.prefix;
@@ -383,6 +490,15 @@ unsafe extern "C" fn cb_close(s: *mut c_void) {
 
 /// mpv's way in. `user` is the [`Hub`], alive for as long as the player is.
 pub unsafe extern "C" fn cb_open(user: *mut c_void, uri: *mut c_char, info: *mut StreamInfo) -> c_int {
+    unsafe { open(user, uri, info, false) }
+}
+
+/// The same for a look elsewhere in it.
+pub unsafe extern "C" fn cb_open_aside(user: *mut c_void, uri: *mut c_char, info: *mut StreamInfo) -> c_int {
+    unsafe { open(user, uri, info, true) }
+}
+
+unsafe fn open(user: *mut c_void, uri: *mut c_char, info: *mut StreamInfo, aside: bool) -> c_int {
     const LOADING_FAILED: c_int = -13;
     let hub = unsafe {
         Arc::increment_strong_count(user as *const Hub);
@@ -392,7 +508,7 @@ pub unsafe extern "C" fn cb_open(user: *mut c_void, uri: *mut c_char, info: *mut
     let mut parts = uri.trim_start_matches("tg://").split('/');
     let id = parts.next().and_then(|p| p.parse().ok());
     let seconds = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);
-    match id.and_then(|id| Stream::open(&hub, id, seconds)) {
+    match id.and_then(|id| Stream::open(&hub, id, seconds, aside)) {
         Some(stream) => {
             let info = unsafe { &mut *info };
             info.cookie = Box::into_raw(Box::new(stream)) as *mut c_void;
@@ -511,7 +627,7 @@ mod tests {
     fn reads_from_the_start_the_end_and_back() {
         let size = 3 * MB;
         let (hub, fake) = Fake::new("seek", size, false);
-        let s = Stream::open(&hub, 7, 60).unwrap();
+        let s = Stream::open(&hub, 7, 60, false).unwrap();
         assert_eq!(read_exactly(&s, 1000), (0..1000).map(byte).collect::<Vec<_>>());
         assert_eq!(s.seek((size - 500) as i64), (size - 500) as i64);
         assert_eq!(read_exactly(&s, 500), (size - 500..size).map(byte).collect::<Vec<_>>());
@@ -527,7 +643,7 @@ mod tests {
         let (hub, fake) = Fake::new("gone", MB, false);
         std::fs::remove_file(&fake.path).unwrap();
         hub.absorb(&fake.file(0, MB / 2, false));
-        let s = Stream::open(&hub, 7, 60).unwrap();
+        let s = Stream::open(&hub, 7, 60, false).unwrap();
         let got = read_exactly(&s, MB as usize);
         assert!(got.iter().zip(0..).all(|(a, i)| *a == byte(i)));
         assert!(fake.asks.lock().len() < 4, "asked {} times", fake.asks.lock().len());
@@ -536,7 +652,7 @@ mod tests {
     #[test]
     fn only_a_bounded_stretch_is_asked_for() {
         let (hub, fake) = Fake::new("ahead", 200 * MB, true);
-        let s = Stream::open(&hub, 7, 7200).unwrap();
+        let s = Stream::open(&hub, 7, 7200, false).unwrap();
         std::thread::scope(|t| {
             t.spawn(|| s.read(&mut [0; 16]));
             std::thread::sleep(Duration::from_millis(50));
@@ -548,7 +664,7 @@ mod tests {
     #[test]
     fn a_waiting_read_can_be_cancelled() {
         let (hub, _fake) = Fake::new("cancel", 10 * MB, true);
-        let s = Stream::open(&hub, 7, 60).unwrap();
+        let s = Stream::open(&hub, 7, 60, false).unwrap();
         let begun = Instant::now();
         std::thread::scope(|t| {
             let r = t.spawn(|| s.read(&mut [0; 16]));
@@ -565,8 +681,8 @@ mod tests {
         for v in [json!(null), json!({}), json!({"id": "x"}), json!({"id": 1, "size": -5, "local": 3}), json!({"id": 1, "local": {"path": 9, "download_offset": "z"}})] {
             hub.absorb(&v);
         }
-        assert!(Stream::open(&hub, 1, 60).is_none());
-        assert!(Stream::open(&hub, 2, 60).is_none());
+        assert!(Stream::open(&hub, 1, 60, false).is_none());
+        assert!(Stream::open(&hub, 2, 60, false).is_none());
     }
 
     #[test]
@@ -576,5 +692,50 @@ mod tests {
         assert_eq!(hub.get(7).unwrap().ranges.end_from(0), 1000);
         hub.absorb(&json!({"id": 7, "size": MB, "local": {"path": ""}}));
         assert_eq!(hub.get(7).unwrap().ranges.end_from(0), 0);
+    }
+
+    #[test]
+    fn a_look_elsewhere_borrows_the_download_and_gives_it_back() {
+        let (hub, fake) = Fake::new("aside", 200 * MB, false);
+        let main = Stream::open(&hub, 7, 7200, false).unwrap();
+        read_exactly(&main, 1000);
+        let aside = Stream::open(&hub, 7, 7200, true).unwrap();
+        hub.look();
+        aside.seek((150 * MB) as i64);
+        // Nothing is fetched for a place the pointer only passed.
+        std::thread::scope(|t| {
+            let r = t.spawn(|| aside.read(&mut [0; 16]));
+            std::thread::sleep(Duration::from_millis(30));
+            assert!(fake.asks.lock().iter().all(|a| a.0 < 150 * MB));
+            hub.look();
+            assert_eq!(r.join().unwrap(), -1, "and the next place ends the wait for it");
+        });
+        // With enough in reserve it is, and after that the download goes on where it was.
+        let from = Instant::now();
+        while hub.get(7).unwrap().ranges.end_from(0) < AHEAD_MIN && from.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        hub.look_in_earnest();
+        assert_eq!(read_exactly(&aside, 1000), (150 * MB..150 * MB + 1000).map(byte).collect::<Vec<_>>());
+        assert!(fake.asks.lock().contains(&(150 * MB, LOOK)));
+        main.seek((AHEAD_MIN * 3 / 4) as i64);
+        read_exactly(&main, 1000);
+        let asked = fake.asks.lock().len();
+        hub.give_back(7);
+        assert_eq!(fake.asks.lock()[asked], (AHEAD_MIN, AHEAD_MIN));
+        hub.give_back(7);
+        assert_eq!(fake.asks.lock().len(), asked + 1, "only once");
+    }
+
+    #[test]
+    fn a_look_elsewhere_never_starves_playback() {
+        let (hub, fake) = Fake::new("dry", 200 * MB, true);
+        let _main = Stream::open(&hub, 7, 7200, false).unwrap();
+        let aside = Stream::open(&hub, 7, 7200, true).unwrap();
+        hub.look();
+        hub.look_in_earnest();
+        aside.seek((150 * MB) as i64);
+        assert_eq!(aside.read(&mut [0; 16]), -1, "nothing is in reserve");
+        assert!(fake.asks.lock().is_empty());
     }
 }

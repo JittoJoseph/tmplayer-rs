@@ -6,13 +6,14 @@ use std::time::{Duration, Instant};
 
 use egui::{pos2, vec2, Align2, Color32, CursorIcon, Key, Rect, Sense, Stroke, Ui};
 
-use super::parts::{self, disc, words};
+use super::parts::{self, action, disc, option, words};
 use super::theme::{self, icon};
 use crate::cast::{self, Device, Session, Show};
 use crate::core::Core;
 use crate::media::{clock, Video};
 use crate::names::{self, language};
 use crate::mpv::{End, Mpv, State, Track};
+use crate::peek::{Glimpse, Peek};
 use crate::stream;
 use crate::subs::{self, Found, Want};
 
@@ -35,6 +36,7 @@ const SPEEDS: &[f64] = &[0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
 enum Menu {
     Audio,
     Subtitles,
+    More,
     Speed,
     Cast,
 }
@@ -74,6 +76,9 @@ pub struct Player {
     stats: bool,
     /// Keeps the controls up, for the benchmark.
     pub pinned: bool,
+    /// What mpv opened it by, for the pictures over the seek bar, which start with the first look.
+    address: String,
+    peek: Option<Peek>,
 }
 
 pub enum Ask {
@@ -155,10 +160,13 @@ impl Player {
             shown: true,
             stats: false,
             pinned: false,
+            address: url.into(),
+            peek: None,
         }
     }
 
     pub fn close(&mut self, core: &Arc<Core>, mpv: &Mpv) {
+        self.peek = None;
         if let Some(c) = self.cast.take() {
             self.save_cast(core, &c.now());
         } else {
@@ -519,12 +527,6 @@ impl Player {
             }
         } else if waiting {
             egui::Spinner::new().size(46.0).color(theme::TEXT).paint_at(ui, Rect::from_center_size(full.center(), vec2(46.0, 46.0)));
-            if !s.loaded {
-                if let Some(f) = core.hub.get(self.video.file).filter(|f| f.active) {
-                    let text = format!("{} received", crate::media::bytes(f.downloaded));
-                    p.text(full.center() + vec2(0.0, 52.0), Align2::CENTER_CENTER, text, theme::body(13.0), theme::SOFT);
-                }
-            }
         }
 
         if bars {
@@ -568,7 +570,7 @@ impl Player {
     /// Skipping a part, and what comes next: both may stand there without the controls.
     fn offers(&mut self, ui: &mut Ui, mpv: &Mpv, coming: Option<f64>, full: Rect, bars: bool) -> Option<Ask> {
         let edge = (full.width() * 0.03).clamp(20.0, 56.0);
-        let low = full.bottom() - if bars { 176.0 } else { 56.0 };
+        let low = full.bottom() - if bars { 168.0 } else { 56.0 };
         if let (Some(left), Some((v, heading))) = (coming, self.next.clone()) {
             let p = ui.painter().clone();
             let r = Rect::from_min_size(pos2(full.right() - edge - 380.0, low - 150.0), vec2(380.0, 150.0));
@@ -604,10 +606,10 @@ impl Player {
         let mut ask = None;
         let edge = (full.width() * 0.03).clamp(20.0, 56.0);
         parts::fade(&p, Rect::from_min_size(full.min, vec2(full.width(), 130.0)), Color32::from_black_alpha(150), Align2::CENTER_TOP);
-        parts::fade(&p, Rect::from_min_max(pos2(full.left(), full.bottom() - 330.0), full.max), Color32::from_black_alpha(225), Align2::CENTER_BOTTOM);
+        parts::fade(&p, Rect::from_min_max(pos2(full.left(), full.bottom() - 290.0), full.max), Color32::from_black_alpha(215), Align2::CENTER_BOTTOM);
 
         // The bars swallow clicks, so a near miss does not pause.
-        let low = Rect::from_min_max(pos2(full.left(), full.bottom() - 116.0), full.max);
+        let low = Rect::from_min_max(pos2(full.left(), full.bottom() - 108.0), full.max);
         ui.interact(low, ui.scope_id().with("low"), Sense::click());
 
         if disc(ui, pos2(full.left() + edge + 20.0, full.top() + 44.0), 42.0, icon::BACK, "Back (Esc)", false, false).clicked() {
@@ -616,157 +618,65 @@ impl Player {
 
         // What is playing, over the seek bar.
         let wide = full.width() - edge * 2.0;
-        let mut y = full.bottom() - 118.0;
+        let mut y = full.bottom() - 104.0;
         if !self.heading.1.is_empty() {
             let g = words(&p, &self.heading.1, theme::body(15.0), theme::SOFT, wide * 0.7, 1);
             y -= g.size().y;
             p.galley(pos2(full.left() + edge, y), g, theme::SOFT);
-            y -= 4.0;
+            y -= 2.0;
         }
-        let g = words(&p, &self.heading.0, theme::display((full.width() * 0.021).clamp(22.0, 34.0)), theme::TEXT, wide * 0.7, 1);
+        let g = words(&p, &self.heading.0, theme::display((full.width() * 0.02).clamp(21.0, 32.0)), theme::TEXT, wide * 0.7, 1);
         y -= g.size().y;
         p.galley(pos2(full.left() + edge, y), g, theme::TEXT);
 
-        // The large buttons in the middle.
-        if s.loaded && self.failed.is_none() {
-            let c = full.center();
-            // A white picture must not swallow them.
-            for (x, r) in [(0.0, 42.0), (-112.0, 29.0), (112.0, 29.0)] {
-                p.circle_filled(c + vec2(x, 0.0), r, Color32::from_black_alpha(105));
-            }
-            if !(s.buffering || s.seeking) && disc(ui, c, 84.0, if s.paused { icon::PLAY } else { icon::PAUSE }, "Play or pause (Space)", false, false).clicked() {
-                mpv.command(&["cycle", "pause"]);
-            }
-            if disc(ui, c - vec2(112.0, 0.0), 58.0, icon::BACK_10, "Back 10 seconds (Left)", false, false).clicked() {
-                self.seek_by(mpv, s, -10.0);
-            }
-            if disc(ui, c + vec2(112.0, 0.0), 58.0, icon::FORWARD_30, "Forward 30 seconds", false, false).clicked() {
-                self.seek_by(mpv, s, 30.0);
-            }
-        }
+        let time = self.seek_bar(ui, core, mpv, s, Rect::from_min_max(pos2(full.left() + edge, full.bottom() - 98.0), pos2(full.right() - edge, full.bottom() - 74.0)));
 
-        // The seek bar.
-        let room = if s.duration >= 3600.0 { 76.0 } else { 62.0 };
-        let (left, right) = (full.left() + edge + room, full.right() - edge - room);
-        let y = full.bottom() - 92.0;
-        let area = Rect::from_min_max(pos2(left, y - 12.0), pos2(right, y + 12.0));
-        let r = ui.interact(area, ui.scope_id().with("seek"), Sense::click_and_drag());
-        let span = s.duration.max(0.001);
-        let at = |x: f32| ((x - left) / (right - left)).clamp(0.0, 1.0) as f64 * span;
-        let x = |t: f64| left + (right - left) * (t / span).clamp(0.0, 1.0) as f32;
-        let active = r.hovered() || r.dragged();
-        let half = if active { 3.5 } else { 2.5 };
-        let bar = |a: f32, b: f32| Rect::from_min_max(pos2(a, y - half), pos2(b.max(a), y + half));
-        p.rect_filled(bar(left, right), half, Color32::from_white_alpha(50));
-        if let Some(f) = core.hub.get(self.video.file).filter(|f| f.size > 0) {
-            for (a, b) in f.ranges.iter() {
-                let fx = |n: u64| left + (right - left) * (n as f64 / f.size as f64).min(1.0) as f32;
-                p.rect_filled(bar(fx(*a), fx(*b)), half, Color32::from_white_alpha(70));
+        // The row of buttons: playing at the left, choosing at the right.
+        let y = full.bottom() - 42.0;
+        let on = s.loaded && self.failed.is_none();
+        let mut x = full.left() + edge + 10.0;
+        if button(ui, pos2(x, y), if s.paused { icon::PLAY } else { icon::PAUSE }, 23.0, "Play or pause (Space)", on).clicked() {
+            mpv.command(&["cycle", "pause"]);
+        }
+        for (by, i, tip) in [(-10.0, icon::BACK_10, "Back 10 seconds (Left)"), (30.0, icon::FORWARD_30, "Forward 30 seconds")] {
+            x += 50.0;
+            if button(ui, pos2(x, y), i, 21.0, tip, on).clicked() {
+                self.seek_by(mpv, s, by);
             }
         }
-        let time = self.scrub.unwrap_or(s.time);
-        p.rect_filled(bar(left, x(time)), half, theme::TEXT);
-        for c in s.chapters.iter().filter(|c| c.time > 0.0) {
-            p.rect_filled(Rect::from_center_size(pos2(x(c.time), y), vec2(2.0, half * 2.0)), 0.0, theme::BACK);
+        if let Some(to) = self.neighbour(1) {
+            x += 50.0;
+            let tip = match &self.next {
+                Some((_, h)) => format!("Next (N)\n{}", if h.1.is_empty() { &h.0 } else { &h.1 }),
+                None => "Next (N)".into(),
+            };
+            if button(ui, pos2(x, y), icon::NEXT, 18.0, &tip, true).clicked() {
+                ask = Some(Ask::Open(to));
+            }
         }
-        p.circle_filled(pos2(x(time), y), if active { 8.0 } else { 5.5 }, theme::TEXT);
+        x += 50.0;
+        x = self.volume_control(ui, core, mpv, s, pos2(x, y)) + 14.0;
         if s.duration > 0.0 {
-            if let Some(h) = r.hover_pos().or_else(|| r.interact_pointer_pos()) {
-                let t = at(h.x);
-                let chapter = s.chapters.iter().rev().find(|c| c.time <= t).and_then(|c| c.title.clone());
-                let text = chapter.map_or_else(|| clock(t), |c| format!("{}  {c}", clock(t)));
-                let g = p.layout_no_wrap(text, theme::body(13.0), theme::TEXT);
-                let w = g.size().x / 2.0 + 8.0;
-                let c = pos2(h.x.clamp(left + w, (right - w).max(left + w)), y - 28.0);
-                let b = Rect::from_center_size(c, g.size() + vec2(16.0, 8.0));
-                p.rect_filled(b, 8.0, theme::glass(0.94));
-                p.galley(b.min + vec2(8.0, 4.0), g, theme::TEXT);
-            }
-            if r.dragged() || r.is_pointer_button_down_on() {
-                self.scrub = r.interact_pointer_pos().map(|h| at(h.x));
-            } else if let Some(t) = self.scrub.take().or_else(|| r.interact_pointer_pos().filter(|_| r.clicked()).map(|h| at(h.x))) {
-                // A quick click is over within one frame, and was never seen held down.
-                mpv.command(&["seek", &format!("{t:.3}"), "absolute+exact"]);
-                // The bar stays where it was let go until mpv has moved.
-                mpv.expect(t);
-            }
+            let r = p.text(pos2(x, y), Align2::LEFT_CENTER, clock(time), theme::strong(14.0), theme::TEXT);
+            p.text(pos2(r.right() + 7.0, y), Align2::LEFT_CENTER, format!("/  {}", clock(s.duration)), theme::body(14.0), theme::SOFT);
         }
 
-        p.text(pos2(full.left() + edge, y), Align2::LEFT_CENTER, clock(time), theme::strong(14.0), theme::TEXT);
-        // At the right what is left, which is what a viewer wants to know.
-        if s.duration > 0.0 {
-            p.text(pos2(full.right() - edge, y), Align2::RIGHT_CENTER, format!("-{}", clock((s.duration - time).max(0.0))), theme::strong(14.0), theme::SOFT);
-        }
-
-        // The row of buttons.
-        let y = full.bottom() - 46.0;
-        let mut x = full.left() + edge + 20.0;
-        let quiet = s.muted || s.volume < 0.5;
-        if button(ui, pos2(x, y), if quiet { icon::MUTE } else { icon::VOLUME }, 19.0, "Mute (M)", true).clicked() {
-            mpv.command(&["cycle", "mute"]);
-        }
-        x += 28.0;
-        let track = Rect::from_min_size(pos2(x, y - 14.0), vec2(100.0, 28.0));
-        let r = ui.interact(track, ui.scope_id().with("volume"), Sense::click_and_drag());
-        let level = if quiet { 0.0 } else { (s.volume / 100.0).min(1.0) as f32 };
-        let line = |w: f32| Rect::from_min_max(pos2(track.left(), y - 2.0), pos2(track.left() + w, y + 2.0));
-        p.rect_filled(line(100.0), 2.0, Color32::from_white_alpha(60));
-        p.rect_filled(line(100.0 * level), 2.0, theme::TEXT);
-        p.circle_filled(pos2(track.left() + 100.0 * level, y), if r.hovered() || r.dragged() { 7.0 } else { 5.0 }, theme::TEXT);
-        if let Some(h) = r.interact_pointer_pos().filter(|_| r.is_pointer_button_down_on() || r.clicked()) {
-            self.volume(core, mpv, ((h.x - track.left()) / 100.0).clamp(0.0, 1.0) as f64 * 100.0);
-        }
-        x += 112.0;
-        if self.queue.len() > 1 {
-            for (by, i, tip) in [(-1, icon::PREVIOUS, "Previous (P)"), (1, icon::NEXT, "Next (N)")] {
-                x += 44.0;
-                let to = self.neighbour(by);
-                let tip = match (&to, &self.next) {
-                    (Some(_), Some((_, h))) if by == 1 => format!("{tip}\n{}", if h.1.is_empty() { &h.0 } else { &h.1 }),
-                    _ => tip.to_string(),
-                };
-                if button(ui, pos2(x, y), i, 17.0, &tip, to.is_some()).clicked() {
-                    ask = to.map(Ask::Open);
-                }
-            }
-        }
-
-        let mut x = full.right() - edge - 20.0;
+        let mut x = full.right() - edge - 10.0;
         let (i, tip) = if fullscreen { (icon::WINDOW, "Leave fullscreen (F)") } else { (icon::FULL, "Fullscreen (F)") };
-        if button(ui, pos2(x, y), i, 18.0, tip, true).clicked() {
+        if button(ui, pos2(x, y), i, 19.0, tip, true).clicked() {
             ask = Some(Ask::ToggleFullscreen);
         }
-        x -= 44.0;
-        if button(ui, pos2(x, y), icon::FIT, 18.0, if self.filled { "Show all of the picture (Z)" } else { "Fill the screen (Z)" }, s.loaded).clicked() {
-            self.fill(mpv);
-        }
-        if self.video.message != 0 && !self.video.locked {
-            x -= 44.0;
-            if button(ui, pos2(x, y), icon::DOWNLOAD, 18.0, "Save on this PC", true).clicked() && core.download(&self.video) {
-                self.say("Saving to this PC. See Downloads.");
+        let sounds = s.tracks.iter().filter(|t| t.kind == "audio").count();
+        for (menu, i, tip) in [(Menu::More, icon::MORE, "More"), (Menu::Subtitles, icon::CAPTIONS, "Subtitles (S)"), (Menu::Audio, icon::AUDIO, "Sound track (A)")] {
+            // A file of one's own without subtitles has nothing to choose here.
+            let none = self.video.message == 0 && !s.tracks.iter().any(|t| t.kind == "sub");
+            if menu == Menu::Audio && sounds < 2 || menu == Menu::Subtitles && none {
+                continue;
             }
-        }
-        if self.video.message != 0 {
-            x -= 44.0;
-            let r = button(ui, pos2(x, y), icon::CAST, 18.0, "Play on a television", s.loaded);
+            x -= 48.0;
+            let r = button(ui, pos2(x, y), i, 20.0, tip, s.loaded);
             if r.clicked() {
-                let same = self.menu.is_some_and(|(m, _)| m == Menu::Cast);
-                self.menu = (!same).then_some((Menu::Cast, r.rect));
-                if !same && !matches!(*self.devices.lock(), Search::Going) {
-                    look(ui, &self.devices, || Ok(cast::find()));
-                }
-            }
-        }
-        let count = |kind: &str| s.tracks.iter().filter(|t| t.kind == kind).count();
-        for (menu, i, tip, on) in [
-            (Menu::Speed, icon::SPEED, "Speed ([ and ])", true),
-            (Menu::Subtitles, icon::CAPTIONS, "Subtitles (S)", s.loaded),
-            (Menu::Audio, icon::AUDIO, "Sound track (A)", count("audio") > 1),
-        ] {
-            x -= 44.0;
-            let r = button(ui, pos2(x, y), i, 20.0, tip, on);
-            if r.clicked() {
-                let same = self.menu.is_some_and(|(m, _)| m == menu);
+                let same = self.menu.is_some_and(|(_, by)| by == r.rect);
                 self.menu = (!same).then_some((menu, r.rect));
             }
         }
@@ -776,9 +686,127 @@ impl Player {
         ask
     }
 
+    /// The line the video is a place on. Returns the time to show: where it plays, or where the
+    /// viewer is dragging it to.
+    fn seek_bar(&mut self, ui: &mut Ui, core: &Core, mpv: &Mpv, s: &State, area: Rect) -> f64 {
+        let p = ui.painter().clone();
+        let (left, right, y) = (area.left(), area.right(), area.center().y);
+        let r = ui.interact(area, ui.scope_id().with("seek"), Sense::click_and_drag());
+        let span = s.duration.max(0.001);
+        let at = |x: f32| ((x - left) / (right - left)).clamp(0.0, 1.0) as f64 * span;
+        let x = |t: f64| left + (right - left) * (t / span).clamp(0.0, 1.0) as f32;
+        let up = ui.ctx().animate_bool_with_time(r.id, r.hovered() || r.dragged(), 0.12);
+        let half = 1.75 + 1.25 * up;
+        let bar = |a: f32, b: f32| Rect::from_min_max(pos2(a, y - half), pos2(b.max(a), y + half));
+        p.rect_filled(bar(left, right), half, Color32::from_white_alpha(56));
+        let time = self.scrub.unwrap_or(s.time);
+        // How far it could play on from here. What else is on disk would be specks along the line.
+        if let Some(f) = core.hub.get(self.video.file).filter(|f| f.size > 0) {
+            let size = f.size as f64;
+            let here = (s.time / span * size) as u64;
+            let end = f.ranges.end_from(here) as f64 / size * span;
+            p.rect_filled(bar(left, x(end.max(s.cache_time))), half, Color32::from_white_alpha(64));
+        }
+        p.rect_filled(bar(left, x(time)), half, theme::TEXT);
+        if up > 0.0 {
+            p.circle_filled(pos2(x(time), y), 7.5 * up, theme::TEXT);
+        }
+        if s.duration <= 0.0 {
+            return time;
+        }
+        if let Some(h) = r.hover_pos().or_else(|| r.interact_pointer_pos()) {
+            self.preview(ui, mpv, core, s, at(h.x), h.x, area);
+        } else if let Some(p) = &mut self.peek {
+            p.away();
+        }
+        if r.dragged() || r.is_pointer_button_down_on() {
+            self.scrub = r.interact_pointer_pos().map(|h| at(h.x));
+        } else if let Some(t) = self.scrub.take().or_else(|| r.interact_pointer_pos().filter(|_| r.clicked()).map(|h| at(h.x))) {
+            // A quick click is over within one frame, and was never seen held down.
+            mpv.command(&["seek", &format!("{t:.3}"), "absolute+exact"]);
+            // The bar stays where it was let go until mpv has moved.
+            mpv.expect(t);
+        }
+        time
+    }
+
+    /// What there is to see at a place on the seek bar, over it.
+    #[allow(clippy::too_many_arguments)]
+    fn preview(&mut self, ui: &Ui, mpv: &Mpv, core: &Core, s: &State, t: f64, x: f32, area: Rect) {
+        let p = ui.painter();
+        let peek = self.peek.get_or_insert_with(|| {
+            let ctx = ui.ctx().clone();
+            Peek::new(mpv.natives(), core.hub.clone(), self.video.file, &self.address, s.duration, move || ctx.request_repaint())
+        });
+        let text = p.layout_no_wrap(clock(t), theme::strong(14.0), theme::TEXT);
+        let (size, picture) = match peek.look(ui.ctx(), t) {
+            Glimpse::Picture(tex) => {
+                let have = tex.resolution_vec2();
+                let wide = (area.width() * 0.19).clamp(150.0, 320.0);
+                (have * (wide / have.x).min(wide * 0.5625 / have.y), Some(tex))
+            }
+            Glimpse::Coming(shape) => {
+                let wide = (area.width() * 0.19).clamp(150.0, 320.0);
+                (vec2(wide.min(wide * 0.5625 * shape), (wide / shape).min(wide * 0.5625)), None)
+            }
+            // Nothing to be had there now: the time alone.
+            Glimpse::Nothing => {
+                let c = pos2(x.clamp(area.left() + text.size().x / 2.0, area.right() - text.size().x / 2.0), area.top() - 14.0);
+                let r = Rect::from_center_size(c, text.size() + vec2(20.0, 10.0));
+                p.rect_filled(r, r.height() / 2.0, theme::glass(0.9));
+                p.galley(c - text.size() / 2.0, text, theme::TEXT);
+                return;
+            }
+        };
+        let middle = x.clamp(area.left() + size.x / 2.0, (area.right() - size.x / 2.0).max(area.left() + size.x / 2.0));
+        let r = Rect::from_min_size(pos2(middle - size.x / 2.0, area.top() - 8.0 - size.y), size);
+        let shadow = egui::Shadow { offset: [0, 6], blur: 24, spread: 0, color: Color32::from_black_alpha(150) };
+        p.add(shadow.as_shape(r, theme::ROUND));
+        p.rect_filled(r, theme::ROUND, theme::PANEL);
+        if let Some(tex) = picture {
+            egui::Image::new(&tex).corner_radius(theme::ROUND).paint_at(ui, r);
+        }
+        p.rect_stroke(r, theme::ROUND, Stroke::new(1.0, Color32::from_white_alpha(46)), egui::StrokeKind::Inside);
+        let b = Rect::from_center_size(pos2(middle, r.bottom() - 20.0), text.size() + vec2(16.0, 6.0));
+        p.rect_filled(b, b.height() / 2.0, theme::glass(0.8));
+        p.galley(b.center() - text.size() / 2.0, text, theme::TEXT);
+    }
+
+    /// The loudspeaker, whose slider comes out while the pointer is there. Returns where it ends.
+    fn volume_control(&mut self, ui: &mut Ui, core: &Core, mpv: &Mpv, s: &State, at: egui::Pos2) -> f32 {
+        const LONG: f32 = 92.0;
+        let quiet = s.muted || s.volume < 0.5;
+        let id = ui.scope_id().with("volume");
+        let was = ui.ctx().animate_bool_with_time(id.with("out"), ui.data(|d| d.get_temp(id).unwrap_or(false)), 0.16);
+        let mark = button(ui, at, if quiet { icon::MUTE } else { icon::VOLUME }, 20.0, "Mute (M)", true);
+        if mark.clicked() {
+            mpv.command(&["cycle", "mute"]);
+        }
+        let left = at.x + 26.0;
+        let track = Rect::from_min_size(pos2(left, at.y - 16.0), vec2(LONG * was, 32.0));
+        let mut out = mark.hovered();
+        if was > 0.0 {
+            let r = ui.interact(track.expand2(vec2(6.0, 4.0)), id, Sense::click_and_drag());
+            out |= r.hovered() || r.dragged();
+            let level = if quiet { 0.0 } else { (s.volume / 100.0).min(1.0) as f32 };
+            let p = ui.painter().with_clip_rect(track.expand2(vec2(8.0, 0.0)));
+            let line = |w: f32| Rect::from_min_max(pos2(left, at.y - 1.75), pos2(left + w, at.y + 1.75));
+            p.rect_filled(line(track.width()), 1.75, Color32::from_white_alpha(70));
+            p.rect_filled(line(track.width() * level), 1.75, theme::TEXT);
+            p.circle_filled(pos2(left + track.width() * level, at.y), 5.5 * was, theme::TEXT);
+            if let Some(h) = r.interact_pointer_pos().filter(|_| r.is_pointer_button_down_on() || r.clicked()) {
+                self.volume(core, mpv, ((h.x - left) / LONG).clamp(0.0, 1.0) as f64 * 100.0);
+            }
+        }
+        ui.data_mut(|d| d.insert_temp(id, out));
+        left + (LONG + 8.0) * was
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn menu(&mut self, ui: &mut Ui, core: &Arc<Core>, mpv: &Mpv, s: &State, menu: Menu, by: Rect, full: Rect) {
         let at = pos2((by.center().x + 150.0).min(full.right() - 16.0), by.top() - 64.0);
         let mut close = false;
+        let mut to = None;
         let mut chosen = None;
         egui::Area::new(ui.scope_id().with(("menu", menu as u8))).order(egui::Order::Foreground).pivot(Align2::RIGHT_BOTTOM).fixed_pos(at).show(ui.ctx(), |ui| {
             egui::Frame::new().fill(theme::glass(0.96)).corner_radius(16.0).inner_margin(10.0).stroke(Stroke::new(1.0, theme::LINE)).show(ui, |ui| {
@@ -788,9 +816,33 @@ impl Player {
                 let tall = (full.height() - 240.0).max(120.0);
                 // Without the least height it would keep the size of what it showed before.
                 egui::ScrollArea::vertical().max_height(tall).min_scrolled_height(tall).show(ui, |ui| match menu {
+                    Menu::More => {
+                        let speed = format!("{}x", s.speed);
+                        if action(ui, "Speed", &speed) {
+                            to = Some(Menu::Speed);
+                        }
+                        if action(ui, if self.filled { "Show the whole picture" } else { "Fill the screen" }, "Z") {
+                            self.fill(mpv);
+                            close = true;
+                        }
+                        if self.video.message != 0 {
+                            if action(ui, "Play on a television", "") {
+                                to = Some(Menu::Cast);
+                                if !matches!(*self.devices.lock(), Search::Going) {
+                                    look(ui, &self.devices, || Ok(cast::find()));
+                                }
+                            }
+                            if !self.video.locked && action(ui, "Save on this PC", "") {
+                                close = true;
+                                if core.download(&self.video) {
+                                    self.say("Saving to this PC");
+                                }
+                            }
+                        }
+                    }
                     Menu::Speed => {
                         for v in SPEEDS {
-                            if choice(ui, &format!("{v}x"), (s.speed - v).abs() < 0.01) {
+                            if option(ui, &format!("{v}x"), "", (s.speed - v).abs() < 0.01) {
                                 mpv.set("speed", &v.to_string());
                                 close = true;
                             }
@@ -798,14 +850,14 @@ impl Player {
                     }
                     Menu::Audio => {
                         for t in tracks("audio") {
-                            if choice(ui, &name(t), t.selected) {
+                            if option(ui, &name(t), "", t.selected) {
                                 mpv.set("aid", &t.id.to_string());
                                 close = true;
                             }
                         }
                     }
                     Menu::Subtitles => {
-                        if choice(ui, "Off", !tracks("sub").any(|t| t.selected)) {
+                        if option(ui, "Off", "", !tracks("sub").any(|t| t.selected)) {
                             mpv.set("sid", "no");
                             close = true;
                         }
@@ -813,24 +865,28 @@ impl Player {
                         let most = (tall - 190.0).max(104.0);
                         egui::ScrollArea::vertical().id_salt("tracks").max_height(most).min_scrolled_height(most).show(ui, |ui| {
                             for t in tracks("sub") {
-                                if choice(ui, &name(t), t.selected) {
+                                if option(ui, &name(t), "", t.selected) {
                                     mpv.set("sid", &t.id.to_string());
                                     close = true;
                                 }
                             }
                         });
-                        ui.add_space(4.0);
-                        ui.horizontal(|ui| {
-                            ui.add_space(8.0);
-                            ui.label(egui::RichText::new(format!("Delay {:+.1} s", s.sub_delay)).color(theme::SOFT));
-                            for (t, by) in [("-0.1", -0.1), ("+0.1", 0.1)] {
-                                if ui.small_button(t).clicked() {
-                                    mpv.set("sub-delay", &format!("{:.1}", s.sub_delay + by));
+                        if tracks("sub").any(|t| t.selected) {
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                ui.add_space(8.0);
+                                ui.label(egui::RichText::new(format!("Delay {:+.1} s", s.sub_delay)).color(theme::SOFT));
+                                for (t, by) in [("-0.1", -0.1), ("+0.1", 0.1)] {
+                                    if ui.small_button(t).clicked() {
+                                        mpv.set("sub-delay", &format!("{:.1}", s.sub_delay + by));
+                                    }
                                 }
-                            }
-                        });
-                        ui.add_space(6.0);
-                        ui.separator();
+                            });
+                        }
+                        if self.video.message != 0 {
+                            ui.add_space(6.0);
+                            ui.separator();
+                        }
                         let soft = |ui: &mut Ui, t: &str| {
                             ui.add_space(4.0);
                             ui.horizontal_wrapped(|ui| {
@@ -847,14 +903,14 @@ impl Player {
                         } else {
                             match now {
                                 Search::Idle => {
-                                    if choice(ui, "Find subtitles online", false) {
+                                    if action(ui, "Find subtitles online", "") {
                                         self.find_subtitles(ui, core);
                                     }
                                 }
                                 Search::Going => soft(ui, "Looking at OpenSubtitles"),
                                 Search::Failed(e) => {
                                     soft(ui, &e);
-                                    if choice(ui, "Try again", false) {
+                                    if action(ui, "Try again", "") {
                                         self.find_subtitles(ui, core);
                                     }
                                 }
@@ -862,15 +918,13 @@ impl Player {
                                 Search::Found(f) => {
                                     egui::ScrollArea::vertical().id_salt("online").max_height(136.0).min_scrolled_height(136.0).show(ui, |ui| for f in &f {
                                         let text = format!("{}{}  {}", f.language.to_uppercase(), if f.impaired { " (SDH)" } else { "" }, f.release);
-                                        if choice(ui, &text, false) {
+                                        if action(ui, &text, "") {
                                             self.fetch_subtitles(ui, core, f);
                                         }
                                     });
                                 }
                             }
                         }
-                        ui.add_space(4.0);
-                        ui.label(egui::RichText::new("  Drop a subtitle file on the window to add it.").small().color(theme::FAINT));
                     }
                     Menu::Cast => {
                         ui.add_space(4.0);
@@ -878,14 +932,14 @@ impl Player {
                         match now {
                             Search::Found(d) if !d.is_empty() => {
                                 for d in d {
-                                    if choice(ui, &d.name, false) {
+                                    if action(ui, &d.name, "") {
                                         chosen = Some(d);
                                     }
                                 }
                             }
                             Search::Found(_) | Search::Failed(_) => {
                                 ui.label(egui::RichText::new("No television answered. It must be on, and on the same network as this PC.").color(theme::SOFT));
-                                if choice(ui, "Look again", false) {
+                                if action(ui, "Look again", "") {
                                     look(ui, &self.devices, || Ok(cast::find()));
                                 }
                             }
@@ -903,6 +957,8 @@ impl Player {
         }
         if close {
             self.menu = None;
+        } else if let Some(m) = to {
+            self.menu = Some((m, by));
         }
     }
 
@@ -974,18 +1030,6 @@ fn name(t: &Track) -> String {
         }
     }
     parts.join(" \u{b7} ")
-}
-
-fn choice(ui: &mut Ui, text: &str, on: bool) -> bool {
-    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
-    if resp.hovered() {
-        ui.painter().rect_filled(r, 6.0, theme::RAISED);
-    }
-    if on {
-        ui.painter().text(r.left_center() + vec2(16.0, 0.0), Align2::CENTER_CENTER, icon::CHECK, theme::icons(13.0), theme::ACCENT);
-    }
-    ui.painter().with_clip_rect(r.shrink(4.0)).text(r.left_center() + vec2(34.0, 0.0), Align2::LEFT_CENTER, text, theme::body(14.0), theme::TEXT);
-    resp.clicked()
 }
 
 pub fn button(ui: &mut Ui, at: egui::Pos2, icon: &str, size: f32, tip: &str, on: bool) -> egui::Response {

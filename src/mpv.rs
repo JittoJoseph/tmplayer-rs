@@ -14,29 +14,31 @@ use serde::Deserialize;
 
 pub type Handle = *mut c_void;
 
-const FORMAT_STRING: c_int = 1;
+pub const FORMAT_STRING: c_int = 1;
 const FORMAT_FLAG: c_int = 3;
-const FORMAT_INT64: c_int = 4;
+pub const FORMAT_INT64: c_int = 4;
 const FORMAT_DOUBLE: c_int = 5;
 
+pub const EVENT_NONE: c_int = 0;
 const EVENT_SHUTDOWN: c_int = 1;
 const EVENT_LOG_MESSAGE: c_int = 2;
 const EVENT_START_FILE: c_int = 6;
-const EVENT_END_FILE: c_int = 7;
+pub const EVENT_END_FILE: c_int = 7;
 const EVENT_FILE_LOADED: c_int = 8;
-const EVENT_PROPERTY_CHANGE: c_int = 22;
+pub const EVENT_PLAYBACK_RESTART: c_int = 21;
+pub const EVENT_PROPERTY_CHANGE: c_int = 22;
 
 #[repr(C)]
-struct Event {
-    id: c_int,
+pub struct Event {
+    pub id: c_int,
     error: c_int,
     reply: u64,
-    data: *mut c_void,
+    pub data: *mut c_void,
 }
 
 #[repr(C)]
-struct EventProperty {
-    name: *const c_char,
+pub struct EventProperty {
+    pub name: *const c_char,
     format: c_int,
     data: *mut c_void,
 }
@@ -55,6 +57,13 @@ struct EventEndFile {
     error: c_int,
 }
 
+/// `mpv_render_param`.
+#[repr(C)]
+pub struct RenderParam {
+    pub kind: c_int,
+    pub data: *mut c_void,
+}
+
 /// `mpv_stream_cb_info`.
 #[repr(C)]
 pub struct StreamInfo {
@@ -70,9 +79,9 @@ pub type StreamOpen = unsafe extern "C" fn(*mut c_void, *mut c_char, *mut Stream
 
 macro_rules! api {
     ($($field:ident = $name:literal : fn($($arg:ty),*) $(-> $ret:ty)?;)*) => {
-        struct Api { _lib: Library, $($field: unsafe extern "C" fn($($arg),*) $(-> $ret)?,)* }
+        pub struct Api { _lib: Library, $(pub $field: unsafe extern "C" fn($($arg),*) $(-> $ret)?,)* }
         impl Api {
-            unsafe fn load(lib: Library) -> Result<Api, libloading::Error> {
+            pub unsafe fn load(lib: Library) -> Result<Api, libloading::Error> {
                 unsafe { Ok(Api { $($field: *lib.get($name)?,)* _lib: lib }) }
             }
         }
@@ -93,6 +102,12 @@ api! {
     request_log = b"mpv_request_log_messages\0": fn(Handle, *const c_char) -> c_int;
     error_string = b"mpv_error_string\0": fn(c_int) -> *const c_char;
     free = b"mpv_free\0": fn(*mut c_void);
+    set_wakeup = b"mpv_set_wakeup_callback\0": fn(Handle, Option<unsafe extern "C" fn(*mut c_void)>, *mut c_void);
+    render_create = b"mpv_render_context_create\0": fn(*mut Handle, Handle, *const RenderParam) -> c_int;
+    render_set_update = b"mpv_render_context_set_update_callback\0": fn(Handle, Option<unsafe extern "C" fn(*mut c_void)>, *mut c_void);
+    render_update = b"mpv_render_context_update\0": fn(Handle) -> u64;
+    render = b"mpv_render_context_render\0": fn(Handle, *const RenderParam) -> c_int;
+    render_free = b"mpv_render_context_free\0": fn(Handle);
     stream_add = b"mpv_stream_cb_add_ro\0": fn(Handle, *const c_char, *mut c_void, StreamOpen) -> c_int;
 }
 
@@ -166,9 +181,10 @@ pub struct Mpv {
     state: Arc<Mutex<State>>,
     events: Option<JoinHandle<()>>,
     stop: Arc<std::sync::atomic::AtomicBool>,
+    natives: std::path::PathBuf,
 }
 
-fn c(s: &str) -> CString {
+pub fn c(s: &str) -> CString {
     CString::new(s.replace('\0', "")).expect("no zero bytes")
 }
 
@@ -244,7 +260,12 @@ impl Mpv {
                 .spawn(move || listen(&inner, &state, &stop, wake))
                 .map_err(|e| e.to_string())?
         };
-        Ok(Mpv { inner, state, events: Some(events), stop })
+        Ok(Mpv { inner, state, events: Some(events), stop, natives: natives.into() })
+    }
+
+    /// The folder libmpv is in.
+    pub fn natives(&self) -> &Path {
+        &self.natives
     }
 
     pub fn state(&self) -> State {
@@ -375,6 +396,17 @@ fn listen(inner: &Inner, state: &Mutex<State>, stop: &std::sync::atomic::AtomicB
             }
             _ => {}
         }
+    }
+}
+
+impl EventProperty {
+    /// A property watched as a number, or as text.
+    pub unsafe fn number(&self) -> Option<i64> {
+        (!self.data.is_null() && self.format == FORMAT_INT64).then(|| unsafe { *(self.data as *const i64) })
+    }
+
+    pub unsafe fn text(&self) -> Option<String> {
+        (!self.data.is_null() && self.format == FORMAT_STRING).then(|| unsafe { CStr::from_ptr(*(self.data as *const *const c_char)).to_string_lossy().into_owned() })
     }
 }
 

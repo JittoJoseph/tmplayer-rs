@@ -53,10 +53,6 @@ pub mod icon {
     pub const DOWN: &str = "\u{E70D}";
     pub const MORE: &str = "\u{E712}";
     pub const SEEN: &str = "\u{E7B3}";
-    pub const SPEED: &str = "\u{EC4A}";
-    pub const PREVIOUS: &str = "\u{E892}";
-    pub const FIT: &str = "\u{E9A6}";
-    pub const CAST: &str = "\u{E7F4}";
     pub const MINIMISE: &str = "\u{E921}";
     pub const MAXIMISE: &str = "\u{E922}";
     pub const RESTORE: &str = "\u{E923}";

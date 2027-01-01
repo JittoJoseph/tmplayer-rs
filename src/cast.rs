@@ -418,7 +418,7 @@ impl Serving {
         if method == "HEAD" {
             return Ok(());
         }
-        let Some(s) = Stream::open(&self.hub, self.file, self.seconds).map(Arc::new) else { return Ok(()) };
+        let Some(s) = Stream::open(&self.hub, self.file, self.seconds, false).map(Arc::new) else { return Ok(()) };
         {
             let mut all = self.streams.lock();
             all.retain(|s| s.strong_count() > 0);
