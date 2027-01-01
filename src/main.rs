@@ -7,6 +7,8 @@ mod gfx;
 mod logs;
 mod media;
 mod mpv;
+mod names;
+mod shelf;
 mod store;
 mod stream;
 mod td;
