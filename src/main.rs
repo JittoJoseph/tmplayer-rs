@@ -13,6 +13,7 @@ mod media;
 mod meta;
 mod mpv;
 mod names;
+mod rows;
 mod shelf;
 mod store;
 mod stream;

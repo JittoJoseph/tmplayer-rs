@@ -1,8 +1,10 @@
 //! Every screen but the player's. The pages are in files of their own; here are what they share:
 //! the frame around them, the cards, the rows and the way from one page to another.
 
+mod library;
 mod parts;
 pub mod player;
+mod settings;
 pub mod theme;
 
 use std::collections::HashMap;
@@ -18,6 +20,7 @@ use crate::media::{bytes, clock, Picture, Video};
 use crate::meta::{Look, Meta, Work};
 use crate::mpv::Mpv;
 use crate::names::Name;
+use crate::rows::{self, Entry};
 use crate::shelf::{gather, Item, Names, Shelf, Title};
 use crate::store::{now, Listed};
 use parts::{disc, hole, lift, raised, ring, words, Flow};
@@ -84,6 +87,9 @@ pub struct Screens {
     toast: Option<(String, bool, Instant)>,
     form: String,
     sure: bool,
+    entries: Option<(Instant, usize, Arc<Vec<Entry>>)>,
+    /// What Browse is narrowed to.
+    choice: String,
     /// How many of the latest videos are asked for.
     reach: usize,
     folder: (crossbeam_channel::Sender<String>, crossbeam_channel::Receiver<String>),
@@ -141,6 +147,8 @@ impl Screens {
         Screens {
             images: Images::new(home.join("pictures"), wake.clone()),
             meta: Meta::start(home.join("artwork"), key_for_art(&core), wake),
+            entries: None,
+            choice: rows::ALL.into(),
             reach: LIBRARY,
             core,
             names: Names::default(),
@@ -472,6 +480,23 @@ impl Screens {
         self.shelf(&key, &videos)
     }
 
+    /// The latest titles with what is known of each, at most a second old.
+    fn entries(&mut self) -> Arc<Vec<Entry>> {
+        let shelf = self.latest();
+        let stamp = Arc::as_ptr(&shelf) as usize;
+        if let Some((_, _, e)) = self.entries.as_ref().filter(|(at, s, _)| *s == stamp && at.elapsed() < Duration::from_secs(1)) {
+            return e.clone();
+        }
+        let titles: Vec<Arc<Title>> = shelf.titles.iter().map(|t| self.known.get(&t.key).cloned().unwrap_or_else(|| t.clone())).collect();
+        let works: Vec<_> = titles.iter().map(|t| self.work(&t.name).here()).collect();
+        let d = self.core.store.get();
+        let all: Vec<Entry> = titles.into_iter().zip(works).map(|(title, work)| Entry { watched: title.watched(&d).map_or(0, |w| w.1.updated), finished: title.finished(&d), title, work }).collect();
+        drop(d);
+        let all = Arc::new(all);
+        self.entries = Some((Instant::now(), stamp, all.clone()));
+        all
+    }
+
     fn go(&mut self, to: Page) {
         if self.pages.last() != Some(&to) {
             self.pages.push(to);
@@ -659,7 +684,16 @@ impl Screens {
                 ui.scroll_to_rect(r.expand2(vec2(0.0, 90.0)), None);
             }
             let mut f = Flow { origin, width: full.width(), gutter: (full.width() * 0.045).clamp(24.0, 84.0), y: 0.0, screen: full, ground };
-            f.y = TOP;
+            match &page {
+                Page::Browse => self.browse(ui, &mut f),
+                Page::Chats => self.chats(ui, &mut f),
+                Page::List => self.list(ui, &mut f),
+                Page::Search => self.search(ui, &mut f),
+                Page::Downloads => self.downloads(ui, &mut f),
+                Page::Settings => self.settings(ui, &mut f),
+                Page::Chat(id) => self.chat(ui, &mut f, *id),
+                Page::Home | Page::Title(_) => f.y = TOP,
+            }
             stops = focusable(ui);
             ui.allocate_rect(Rect::from_min_size(origin, vec2(full.width(), f.y + 48.0)), Sense::hover());
         });
