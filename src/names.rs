@@ -320,22 +320,31 @@ impl Name {
     }
 }
 
+/// Codes as files have them, the one to ask for first, and the names.
+const TONGUES: &[(&str, &str)] = &[
+    ("en eng", "English"), ("ml mal", "Malayalam"), ("hi hin", "Hindi"), ("ta tam", "Tamil"), ("te tel", "Telugu"), ("kn kan", "Kannada"), ("bn ben", "Bengali"),
+    ("mr mar", "Marathi"), ("gu guj", "Gujarati"), ("pa pan", "Punjabi"), ("ur urd", "Urdu"), ("ar ara", "Arabic"), ("bg bul", "Bulgarian"), ("ca cat", "Catalan"),
+    ("cs cze ces", "Czech"), ("da dan", "Danish"), ("de ger deu", "German"), ("el gre ell", "Greek"), ("es spa", "Spanish"), ("et est", "Estonian"), ("eu baq eus", "Basque"),
+    ("fa per fas", "Persian"), ("fi fin", "Finnish"), ("fil", "Filipino"), ("fr fre fra", "French"), ("gl glg", "Galician"), ("he heb iw", "Hebrew"), ("hr hrv", "Croatian"),
+    ("hu hun", "Hungarian"), ("id ind", "Indonesian"), ("is ice isl", "Icelandic"), ("it ita", "Italian"), ("ja jpn", "Japanese"), ("ko kor", "Korean"), ("lt lit", "Lithuanian"),
+    ("lv lav", "Latvian"), ("ms may msa", "Malay"), ("nb nob no nor", "Norwegian"), ("nl dut nld", "Dutch"), ("pl pol", "Polish"), ("pt por", "Portuguese"), ("ro rum ron", "Romanian"),
+    ("ru rus", "Russian"), ("sk slo slk", "Slovak"), ("sl slv", "Slovenian"), ("sr srp", "Serbian"), ("sv swe", "Swedish"), ("th tha", "Thai"), ("tr tur", "Turkish"),
+    ("uk ukr", "Ukrainian"), ("vi vie", "Vietnamese"), ("zh chi zho yue cmn", "Chinese"),
+];
+
+/// Every language there is a name for, with the code to ask for it by, in the order of their names.
+pub fn languages() -> Vec<(&'static str, &'static str)> {
+    let mut all: Vec<_> = TONGUES.iter().map(|(c, n)| (c.split(' ').next().unwrap_or(c), *n)).collect();
+    all.sort_by_key(|l| l.1);
+    all
+}
+
 /// A language from its code, as files name it: "en", "eng" or "en-US".
 pub fn language(code: &str) -> String {
-    const ALL: &[(&str, &str)] = &[
-        ("en eng", "English"), ("ml mal", "Malayalam"), ("hi hin", "Hindi"), ("ta tam", "Tamil"), ("te tel", "Telugu"), ("kn kan", "Kannada"), ("bn ben", "Bengali"),
-        ("mr mar", "Marathi"), ("gu guj", "Gujarati"), ("pa pan", "Punjabi"), ("ur urd", "Urdu"), ("ar ara", "Arabic"), ("bg bul", "Bulgarian"), ("ca cat", "Catalan"),
-        ("cs cze ces", "Czech"), ("da dan", "Danish"), ("de ger deu", "German"), ("el gre ell", "Greek"), ("es spa", "Spanish"), ("et est", "Estonian"), ("eu baq eus", "Basque"),
-        ("fa per fas", "Persian"), ("fi fin", "Finnish"), ("fil", "Filipino"), ("fr fre fra", "French"), ("gl glg", "Galician"), ("he heb iw", "Hebrew"), ("hr hrv", "Croatian"),
-        ("hu hun", "Hungarian"), ("id ind", "Indonesian"), ("is ice isl", "Icelandic"), ("it ita", "Italian"), ("ja jpn", "Japanese"), ("ko kor", "Korean"), ("lt lit", "Lithuanian"),
-        ("lv lav", "Latvian"), ("ms may msa", "Malay"), ("nb nob no nor", "Norwegian"), ("nl dut nld", "Dutch"), ("pl pol", "Polish"), ("pt por", "Portuguese"), ("ro rum ron", "Romanian"),
-        ("ru rus", "Russian"), ("sk slo slk", "Slovak"), ("sl slv", "Slovenian"), ("sr srp", "Serbian"), ("sv swe", "Swedish"), ("th tha", "Thai"), ("tr tur", "Turkish"),
-        ("uk ukr", "Ukrainian"), ("vi vie", "Vietnamese"), ("zh chi zho yue cmn", "Chinese"),
-    ];
     let code = code.replace('_', "-");
     let (base, rest) = code.split_once('-').unwrap_or((&code, ""));
     let base = base.to_lowercase();
-    match ALL.iter().find(|(c, _)| c.split(' ').any(|c| c == base)) {
+    match TONGUES.iter().find(|(c, _)| c.split(' ').any(|c| c == base)) {
         Some((_, n)) if rest.is_empty() => n.to_string(),
         Some((_, n)) => format!("{n} ({rest})"),
         None => code.clone(),

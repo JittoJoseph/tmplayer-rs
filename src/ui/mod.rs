@@ -84,6 +84,11 @@ pub struct Screens {
     was: Option<egui::Id>,
     /// The focus is in a row, which moves it sideways by itself.
     in_row: bool,
+    /// Where the page is divided in two, side by side, and what left leads back to. Up and down
+    /// stay within either.
+    fence: Option<(f32, egui::Id)>,
+    /// The part of Settings that is open.
+    section: usize,
     /// What can have the focus in the bar over the page.
     bar: Vec<egui::Id>,
     chat_filter: String,
@@ -198,6 +203,8 @@ impl Screens {
             came: None,
             was: None,
             in_row: false,
+            fence: None,
+            section: 0,
             bar: vec![],
             chat_filter: String::new(),
             query: String::new(),
@@ -686,6 +693,7 @@ impl Screens {
         let page = self.pages.last().cloned().unwrap_or(Page::Home);
         // The arrows go from what has the focus to what is beside it, so something must have it.
         self.in_row = false;
+        self.fence = None;
         let arrow = ui.input(|i| [Key::ArrowUp, Key::ArrowDown, Key::ArrowLeft, Key::ArrowRight].into_iter().any(|k| i.key_pressed(k)));
         if arrow && ui.memory(|m| m.focused().is_none()) {
             ui.memory_mut(|m| m.move_focus(egui::FocusDirection::Next));
@@ -749,14 +757,36 @@ impl Screens {
         let Some(at) = ui.memory(|m| m.focused()) else { return };
         let Some((_, from)) = all.iter().find(|s| s.0 == at).filter(|_| !egui::Popup::is_any_open(ui.ctx())) else { return };
         if !ui.ctx().text_edit_focused() {
-            let horizontal_arrows = self.in_row;
+            let horizontal_arrows = self.in_row || self.fence.is_some() && !self.bar.contains(&at);
             ui.memory_mut(|m| m.set_focus_lock_filter(at, egui::EventFilter { vertical_arrows: true, horizontal_arrows, ..Default::default() }));
         }
+        if let Some((x, back)) = self.fence.filter(|_| !self.bar.contains(&at) && !ui.ctx().text_edit_focused()) {
+            let (left, right) = ui.input(|i| (i.key_pressed(Key::ArrowLeft), i.key_pressed(Key::ArrowRight)));
+            let other = page.iter().filter(|s| s.1.left() >= x);
+            let to = if right && from.left() < x {
+                other.min_by(|a, b| (a.1.top(), a.1.left()).partial_cmp(&(b.1.top(), b.1.left())).unwrap_or(std::cmp::Ordering::Equal)).map(|s| s.0)
+            } else if (left || right) && from.left() >= x {
+                let past = other.filter(|s| s.1.y_range().contains(from.center().y) && if right { s.1.left() >= from.right() - 1.0 } else { s.1.right() <= from.left() + 1.0 });
+                let near = past.min_by(|a, b| (a.1.center().x - from.center().x).abs().total_cmp(&(b.1.center().x - from.center().x).abs())).map(|s| s.0);
+                near.or(left.then_some(back))
+            } else {
+                None
+            };
+            if let Some(to) = to {
+                ui.memory_mut(|m| m.request_focus(to));
+                ui.ctx().request_repaint();
+                return;
+            }
+        }
+        let count = page.len();
         let down = ui.input(|i| i.key_pressed(Key::ArrowDown));
         if !down && !ui.input(|i| i.key_pressed(Key::ArrowUp)) {
             return;
         }
-        let bar: &[_] = if down || self.bar.contains(&at) { &[] } else { &all[page.len()..] };
+        let side = |r: &Rect| self.fence.map(|(x, _)| r.left() < x);
+        let same: Vec<_> = page.iter().filter(|s| self.fence.is_none() || self.bar.contains(&at) || side(&s.1) == side(from)).copied().collect();
+        let page = &same[..];
+        let bar: &[_] = if down || self.bar.contains(&at) { &[] } else { &all[count..] };
         if let Some(to) = beside(*from, page, down).or_else(|| beside(*from, bar, down)) {
             ui.memory_mut(|m| m.request_focus(to));
             ui.ctx().request_repaint();
