@@ -40,24 +40,23 @@ impl Screens {
 
     /// Every title, or those of one kind or language.
     pub(super) fn browse(&mut self, ui: &mut Ui, f: &mut Flow) {
-        f.y = TOP + 26.0;
+        f.y = TOP + 22.0;
         let all = self.entries();
-        let series = all.iter().any(|e| e.title.show());
         let mut x = f.gutter;
-        if series {
-            let (to, wide) = parts::chips(ui, f.at(x), &["All".into(), "Series".into()], usize::from(self.pick.series), self.keys);
+        if all.iter().any(|e| e.title.show()) {
+            let (to, wide) = parts::segments(ui, f.at(x), &["All", rows::SERIES], usize::from(self.pick.series));
             if let Some(i) = to {
                 self.pick.series = i == 1;
             }
-            x += wide + 26.0;
+            x += wide + 14.0;
         }
         let (kinds, tongues) = (rows::kinds(&all), rows::tongues(&all));
-        for (what, names, now) in [("Genre", &kinds, &mut self.pick.kind), ("Language", &tongues, &mut self.pick.tongue)] {
+        for (any, names, now) in [("All genres", &kinds, &mut self.pick.kind), ("All languages", &tongues, &mut self.pick.tongue)] {
             if !names.is_empty() {
-                x += parts::filter(ui, f.at(x), what, names, now, self.keys) + 10.0;
+                x += parts::filter(ui, f.at(x), any, names, now) + 4.0;
             }
         }
-        f.y += 62.0;
+        f.y += 60.0;
         let list = rows::picked(&all, &self.pick);
         self.posters(ui, f, &list, "browse");
         let (loading, done, have) = self.core.model().feed(&FeedKey::Everywhere(String::new())).map_or((true, false, 0), |x| (x.loading(), x.done(), x.videos().len()));
@@ -203,7 +202,7 @@ impl Screens {
         let both = !shelf.titles.is_empty() && !shelf.clips.is_empty();
         let clips = if both { self.clips } else { shelf.titles.is_empty() };
         if both {
-            if let Some(i) = parts::chips(ui, f.at(f.gutter), &["Titles".into(), "Clips".into()], usize::from(clips), self.keys).0 {
+            if let Some(i) = parts::segments(ui, f.at(f.gutter), &["Titles", "Clips"], usize::from(clips)).0 {
                 self.clips = i == 1;
             }
             f.y += 62.0;

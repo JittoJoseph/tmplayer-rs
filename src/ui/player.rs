@@ -801,30 +801,31 @@ impl Player {
         let mut to = None;
         let mut chosen = None;
         egui::Area::new(ui.scope_id().with(("menu", menu as u8))).order(egui::Order::Foreground).pivot(Align2::RIGHT_BOTTOM).fixed_pos(at).show(ui.ctx(), |ui| {
-            egui::Frame::new().fill(theme::glass(0.96)).corner_radius(16.0).inner_margin(10.0).stroke(Stroke::new(1.0, theme::LINE)).show(ui, |ui| {
-                ui.set_width(300.0);
-                ui.spacing_mut().item_spacing.y = 2.0;
+            ui.set_opacity(parts::arrive(ui, ui.scope_id().with("arrive")).0);
+            parts::surface().show(ui, |ui| {
+                ui.set_width(310.0);
+                ui.spacing_mut().item_spacing.y = 0.0;
                 let tracks = |kind: &'static str| s.tracks.iter().filter(move |t| t.kind == kind && !t.albumart);
                 let tall = (full.height() - 240.0).max(120.0);
                 // Without the least height it would keep the size of what it showed before.
                 egui::ScrollArea::vertical().max_height(tall).min_scrolled_height(tall).show(ui, |ui| match menu {
                     Menu::More => {
                         let speed = format!("{}x", s.speed);
-                        if action(ui, "Speed", &speed) {
+                        if action(ui, icon::SPEED, "Speed", &speed) {
                             to = Some(Menu::Speed);
                         }
-                        if action(ui, if self.filled { "Show the whole picture" } else { "Fill the screen" }, "Z") {
+                        if action(ui, icon::FIT, if self.filled { "Show the whole picture" } else { "Fill the screen" }, "Z") {
                             self.fill(mpv);
                             close = true;
                         }
                         if self.video.message != 0 {
-                            if action(ui, "Play on a television", "") {
+                            if action(ui, icon::CAST, "Play on a television", "") {
                                 to = Some(Menu::Cast);
                                 if !matches!(*self.devices.lock(), Search::Going) {
                                     look(ui, &self.devices, || Ok(cast::find()));
                                 }
                             }
-                            if !self.video.locked && action(ui, "Save on this PC", "") {
+                            if !self.video.locked && action(ui, icon::DOWNLOAD, "Save on this PC", "") {
                                 close = true;
                                 if core.download(&self.video) {
                                     self.say("Saving to this PC");
@@ -833,6 +834,9 @@ impl Player {
                         }
                     }
                     Menu::Speed => {
+                        if parts::head(ui, "Speed") {
+                            to = Some(Menu::More);
+                        }
                         for v in SPEEDS {
                             if option(ui, &format!("{v}x"), "", (s.speed - v).abs() < 0.01) {
                                 mpv.set("speed", &v.to_string());
@@ -876,16 +880,8 @@ impl Player {
                             });
                         }
                         if self.video.message != 0 {
-                            ui.add_space(6.0);
-                            ui.separator();
+                            parts::rule(ui);
                         }
-                        let soft = |ui: &mut Ui, t: &str| {
-                            ui.add_space(4.0);
-                            ui.horizontal_wrapped(|ui| {
-                                ui.add_space(8.0);
-                                ui.label(egui::RichText::new(t).font(theme::body(13.0)).color(theme::SOFT));
-                            });
-                        };
                         let now = self.online.lock().clone();
                         if self.video.message == 0 {
                         } else if subtitles_key(&core.store.get().settings).is_empty() {
@@ -895,14 +891,14 @@ impl Player {
                         } else {
                             match now {
                                 Search::Idle => {
-                                    if action(ui, "Find subtitles online", "") {
+                                    if action(ui, icon::SEARCH, "Find subtitles online", "") {
                                         self.find_subtitles(ui, core);
                                     }
                                 }
                                 Search::Going => soft(ui, "Looking at OpenSubtitles"),
                                 Search::Failed(e) => {
                                     soft(ui, &e);
-                                    if action(ui, "Try again", "") {
+                                    if action(ui, icon::REFRESH, "Try again", "") {
                                         self.find_subtitles(ui, core);
                                     }
                                 }
@@ -910,7 +906,7 @@ impl Player {
                                 Search::Found(f) => {
                                     egui::ScrollArea::vertical().id_salt("online").max_height(136.0).min_scrolled_height(136.0).show(ui, |ui| for f in &f {
                                         let text = format!("{}{}  {}", f.language.to_uppercase(), if f.impaired { " (SDH)" } else { "" }, f.release);
-                                        if action(ui, &text, "") {
+                                        if action(ui, "", &text, "") {
                                             self.fetch_subtitles(ui, core, f);
                                         }
                                     });
@@ -919,24 +915,26 @@ impl Player {
                         }
                     }
                     Menu::Cast => {
-                        ui.add_space(4.0);
+                        if parts::head(ui, "Play on a television") {
+                            to = Some(Menu::More);
+                        }
                         let now = self.devices.lock().clone();
                         match now {
                             Search::Found(d) if !d.is_empty() => {
                                 for d in d {
-                                    if action(ui, &d.name, "") {
+                                    if action(ui, icon::CAST, &d.name, "") {
                                         chosen = Some(d);
                                     }
                                 }
                             }
                             Search::Found(_) | Search::Failed(_) => {
-                                ui.label(egui::RichText::new("No television answered. It must be on, and on the same network as this PC.").color(theme::SOFT));
-                                if action(ui, "Look again", "") {
+                                soft(ui, "No television answered. It must be on, and on the same network as this PC.");
+                                if action(ui, icon::REFRESH, "Look again", "") {
                                     look(ui, &self.devices, || Ok(cast::find()));
                                 }
                             }
                             _ => {
-                                ui.label(egui::RichText::new("Looking for televisions in your network").color(theme::SOFT));
+                                soft(ui, "Looking for televisions in your network");
                             }
                         }
                         ui.add_space(4.0);
@@ -1022,6 +1020,13 @@ fn name(t: &Track) -> String {
         }
     }
     parts.join(" \u{b7} ")
+}
+
+/// A few quiet words in a menu.
+fn soft(ui: &mut Ui, text: &str) {
+    egui::Frame::new().inner_margin(egui::Margin::symmetric(14, 8)).show(ui, |ui| {
+        ui.add(egui::Label::new(egui::RichText::new(text).font(theme::body(13.5)).color(theme::SOFT)).wrap());
+    });
 }
 
 /// Width over height and height over width.

@@ -181,11 +181,9 @@ impl Screens {
         let details = work.as_ref().and_then(|w| self.meta.details(w).here());
         let resp = self.wide(ui, r, id, &art, size, &thumb, Label { first: &title, second: &code, over: Some(details.as_deref()) }, n.place, "");
         let go = t.clone();
-        resp.context_menu(|ui| {
-            ui.set_min_width(200.0);
-            if ui.button("Open its page").clicked() {
+        parts::context(&resp, |ui| {
+            if parts::action(ui, icon::INFO, "Open its page", "") {
                 self.go(Page::Title(go.key.clone()));
-                ui.close();
             }
             self.video_menu_lines(ui, &n.video, &[]);
         });

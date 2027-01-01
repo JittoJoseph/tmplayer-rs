@@ -53,6 +53,9 @@ pub mod icon {
     pub const DOWN: &str = "\u{E70D}";
     pub const MORE: &str = "\u{E712}";
     pub const SEEN: &str = "\u{E7B3}";
+    pub const SPEED: &str = "\u{EC4A}";
+    pub const FIT: &str = "\u{E9A6}";
+    pub const CAST: &str = "\u{E7F4}";
     pub const MINIMISE: &str = "\u{E921}";
     pub const MAXIMISE: &str = "\u{E922}";
     pub const RESTORE: &str = "\u{E923}";
@@ -127,8 +130,8 @@ pub fn apply(ctx: &egui::Context) {
         s.animation_time = 0.12;
         let v = &mut s.visuals;
         v.panel_fill = BACK;
-        v.window_fill = PANEL;
-        v.window_stroke = Stroke::new(1.0, LINE);
+        v.window_fill = Color32::from_rgb(36, 36, 43);
+        v.window_stroke = Stroke::new(1.0, Color32::from_white_alpha(20));
         v.window_corner_radius = CornerRadius::same(12);
         v.menu_corner_radius = CornerRadius::same(10);
         v.extreme_bg_color = PANEL;

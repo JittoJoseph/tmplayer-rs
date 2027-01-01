@@ -258,6 +258,7 @@ impl Screens {
                 }
             }
         });
+        parts::set_keys(&ctx, self.keys);
         let focus = ui.memory(|m| m.focused());
         self.came = focus.filter(|_| self.keys && focus != self.was);
         self.was = focus;
@@ -559,7 +560,7 @@ impl Screens {
         let full = ui.ctx().content_rect();
         let size = g.size() + vec2(44.0, 24.0);
         let r = Rect::from_min_size(pos2(full.center().x - size.x / 2.0, full.bottom() - size.y - 110.0), size);
-        p.rect_filled(r, 14.0, theme::RAISED);
+        p.add(parts::surface().corner_radius(14.0).paint(r));
         p.circle_filled(pos2(r.left() + 18.0, r.top() + 21.0), 4.0, if *good { theme::ACCENT } else { theme::BAD });
         p.galley(r.min + vec2(32.0, 12.0), g, theme::TEXT);
         ui.ctx().request_repaint_after(Duration::from_secs_f32(left + 0.01));
@@ -1226,18 +1227,16 @@ impl Screens {
     }
 
     fn title_menu(&mut self, resp: &Response, t: &Arc<Title>) {
-        resp.context_menu(|ui| {
-            ui.set_min_width(200.0);
-            if ui.button("Play").clicked() {
+        parts::context(resp, |ui| {
+            if parts::action(ui, icon::PLAY, "Play", "") {
                 self.play_title(t);
-                ui.close();
             }
-            if ui.button(if self.listed(t) { "Take off My List" } else { "Add to My List" }).clicked() {
+            let on = self.listed(t);
+            if parts::action(ui, if on { icon::CLOSE } else { icon::ADD }, if on { "Take off My List" } else { "Add to My List" }, "") {
                 self.list_or_not(t);
-                ui.close();
             }
             let seen = t.finished(&self.core.store.get());
-            if ui.button(if seen { "Mark as not watched" } else { "Mark as watched" }).clicked() {
+            if parts::action(ui, icon::SEEN, if seen { "Mark as not watched" } else { "Mark as watched" }, "") {
                 let all: Vec<Arc<Video>> = if t.show() { t.episodes().values().map(|c| c[0].video.clone()).collect() } else { vec![t.copies()[0].video.clone()] };
                 if seen {
                     for i in &t.items {
@@ -1248,40 +1247,34 @@ impl Screens {
                         self.mark(&v, true);
                     }
                 }
-                ui.close();
+            }
+            if !t.show() && parts::action(ui, icon::DOWNLOAD, "Save on this PC", "") {
+                self.save(&t.copies()[0].video.clone());
             }
         });
     }
 
     fn video_menu(&mut self, resp: &Response, v: &Arc<Video>, queue: &[Arc<Video>]) {
-        resp.context_menu(|ui| {
-            ui.set_min_width(200.0);
-            self.video_menu_lines(ui, v, queue);
-        });
+        parts::context(resp, |ui| self.video_menu_lines(ui, v, queue));
     }
 
     fn video_menu_lines(&mut self, ui: &mut Ui, v: &Arc<Video>, queue: &[Arc<Video>]) {
         let (place, finished, _) = self.watched(v);
-        if ui.button("Play").clicked() {
+        if parts::action(ui, icon::PLAY, if place > 0.0 { "Resume" } else { "Play" }, "") {
             self.play(v, queue.to_vec());
-            ui.close();
         }
-        if place > 0.0 && ui.button("Start from the beginning").clicked() {
+        if place > 0.0 && parts::action(ui, icon::REFRESH, "Start from the beginning", "") {
             self.mark(v, false);
             self.play(v, queue.to_vec());
-            ui.close();
         }
-        if ui.button("Download").clicked() {
-            self.save(v);
-            ui.close();
-        }
-        if ui.button(if finished { "Mark as not watched" } else { "Mark as watched" }).clicked() {
+        if parts::action(ui, icon::SEEN, if finished { "Mark as not watched" } else { "Mark as watched" }, "") {
             self.mark(v, !finished);
-            ui.close();
         }
-        if place > 0.0 && ui.button("Remove from Continue watching").clicked() {
+        if place > 0.0 && parts::action(ui, icon::CLOSE, "Take off Continue watching", "") {
             self.mark(v, false);
-            ui.close();
+        }
+        if parts::action(ui, icon::DOWNLOAD, "Save on this PC", "") {
+            self.save(v);
         }
     }
 

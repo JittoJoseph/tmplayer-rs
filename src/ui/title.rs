@@ -60,8 +60,7 @@ impl Screens {
         if copies.len() > 1 {
             let r = parts::pill(ui, pos2(bx, by), icon::DOWN, &copy_name(&next), false, keys).on_hover_text("Choose a version");
             bx = r.rect.right() + 12.0;
-            parts::menu(&r, |ui| {
-                ui.set_width(330.0);
+            parts::menu(&r, 380.0, |ui| {
                 for c in &copies {
                     if parts::option(ui, &copy_facts(c), &bytes(c.video.size), c.video.key() == next.video.key()) {
                         self.copies.insert(t.key.clone(), c.video.key());
@@ -75,25 +74,23 @@ impl Screens {
             self.list_or_not(&t);
         }
         bx += 60.0;
-        if place > 0.0 {
-            if disc(ui, pos2(bx, by + 24.0), 48.0, icon::REFRESH, "Start from the beginning", false, keys).clicked() {
+        let seen = self.watched(&next.video).1 || t.finished(&self.core.store.get());
+        let more = disc(ui, pos2(bx, by + 24.0), 48.0, icon::MORE, "More", false, keys);
+        parts::menu(&more, 268.0, |ui| {
+            if place > 0.0 && parts::action(ui, icon::REFRESH, "Start from the beginning", "") {
                 self.mark(&next.video, false);
                 self.play(&next.video, t.queue(&next));
             }
-            bx += 60.0;
-        }
-        let (_, seen, _) = self.watched(&next.video);
-        let seen = seen || t.finished(&self.core.store.get());
-        if disc(ui, pos2(bx, by + 24.0), 48.0, icon::SEEN, if seen { "Mark as not watched" } else { "Mark as watched" }, seen, keys).clicked() {
-            let all: Vec<_> = if seen { t.items.iter().map(|i| i.video.clone()).collect() } else if t.show() { t.episodes().values().map(|c| c[0].video.clone()).collect() } else { vec![next.video.clone()] };
-            for v in all {
-                self.mark(&v, !seen);
+            if parts::action(ui, icon::SEEN, if seen { "Mark as not watched" } else { "Mark as watched" }, "") {
+                let all: Vec<_> = if seen { t.items.iter().map(|i| i.video.clone()).collect() } else if t.show() { t.episodes().values().map(|c| c[0].video.clone()).collect() } else { vec![next.video.clone()] };
+                for v in all {
+                    self.mark(&v, !seen);
+                }
             }
-        }
-        bx += 60.0;
-        if !t.show() && !next.video.locked && disc(ui, pos2(bx, by + 24.0), 48.0, icon::DOWNLOAD, "Save on this PC", false, keys).clicked() {
-            self.save(&next.video);
-        }
+            if !t.show() && !next.video.locked && parts::action(ui, icon::DOWNLOAD, "Save on this PC", "") {
+                self.save(&next.video);
+            }
+        });
 
         let mut y = by - 22.0;
         if let Some(d) = details.as_ref().filter(|d| !d.makers.is_empty()) {
@@ -142,10 +139,13 @@ impl Screens {
         let names: Vec<String> = seasons.iter().map(|s| if *s == 0 { "Specials".into() } else { format!("Season {s}") }).collect();
         let now = seasons.iter().position(|s| *s == season).unwrap_or(0);
         let high = if names.len() > 1 {
-            if let Some(i) = parts::chips(ui, f.at(f.gutter), &names, now, self.keys).0 {
+            // Its words begin where everything else does.
+            let r = parts::selector(ui, "season", f.at(f.gutter - 12.0), &names[now], 19.0, true);
+            let list: Vec<&str> = names.iter().map(String::as_str).collect();
+            if let Some(i) = parts::choose(ui, &r, &list, now, 8, 190.0) {
                 self.seasons.insert(t.key.clone(), seasons[i]);
             }
-            56.0
+            52.0
         } else {
             self.heading_line(ui, f, if season == 1 { "Episodes" } else { &names[0] }, false);
             0.0
@@ -182,16 +182,14 @@ impl Screens {
                 let g = words(ui.painter(), &e.overview, theme::body(13.0), theme::FAINT, r.width(), 2);
                 ui.painter().galley(pos2(r.left(), r.top() + r.width() * 9.0 / 16.0 + 35.0), g, theme::FAINT);
             }
-            resp.context_menu(|ui| {
-                ui.set_min_width(260.0);
+            parts::context(&resp, |ui| {
                 if copies.len() > 1 {
                     for c in copies {
-                        if parts::action(ui, &copy_facts(c), &bytes(c.video.size)) {
+                        if parts::action(ui, icon::PLAY, &copy_facts(c), &bytes(c.video.size)) {
                             me.play(&c.video, t.queue(c));
-                            ui.close();
                         }
                     }
-                    ui.separator();
+                    parts::rule(ui);
                 }
                 me.video_menu_lines(ui, &item.video, &t.queue(item));
             });
