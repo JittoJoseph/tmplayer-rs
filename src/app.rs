@@ -68,6 +68,9 @@ struct App {
 struct Args {
     home: Option<PathBuf>,
     own_session: bool,
+    offline: bool,
+    /// Opens out of sight and takes no focus, to be tested while someone uses the computer.
+    aside: bool,
     file: Option<String>,
     mpv: Vec<(String, String)>,
 }
@@ -82,6 +85,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let parsed = Args {
         home: value("--home").map(PathBuf::from),
         own_session: has("--own-session"),
+        offline: has("--offline"),
+        aside: has("--aside"),
         file: args.first().filter(|a| !a.starts_with("--")).cloned(),
         mpv: args.iter().filter_map(|a| a.strip_prefix("--mpv-")?.split_once('=')).map(|(a, b)| (a.into(), b.into())).collect(),
     };
@@ -182,7 +187,7 @@ fn whole_when_full(window: &Window) {
 impl Live {
     fn new(el: &ActiveEventLoop, wake: &Wake, args: &Args, quiet: bool) -> Result<Live, String> {
         let natives = natives()?;
-        let places = Places::find(natives.clone(), args.home.clone(), args.own_session);
+        let places = Places::find(natives.clone(), args.home.clone(), args.own_session, args.offline);
         std::fs::create_dir_all(&places.home).map_err(|e| format!("{}: {e}", places.home.display()))?;
         crate::logs::start(&places.home.join("tmplayer.log"));
         log::info!("TMPlayer {} starts", env!("CARGO_PKG_VERSION"));
@@ -214,6 +219,9 @@ impl Live {
             if seen {
                 look = look.with_position(PhysicalPosition::new(x, y));
             }
+        }
+        if args.aside {
+            look = look.with_active(false).with_skip_taskbar(true).with_maximized(false).with_position(PhysicalPosition::new(20_000, 200));
         }
         let window = Arc::new(el.create_window(look).map_err(|e| e.to_string())?);
         // A line in any colour would stand out against the artwork.
@@ -455,6 +463,10 @@ impl ApplicationHandler<()> for App {
 
     fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         let Some(live) = &mut self.live else { return };
+        // The real pointer is never over a window out of sight, and Windows keeps saying so.
+        if self.args.aside && matches!(event, WindowEvent::CursorLeft { .. }) {
+            return;
+        }
         let response = live.input.on_window_event(&live.window, &event);
         match &event {
             WindowEvent::CloseRequested => {

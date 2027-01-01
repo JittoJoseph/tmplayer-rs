@@ -199,16 +199,18 @@ pub struct Places {
     files: PathBuf,
     /// Whether the session belongs to the Kotlin app as well.
     pub shared: bool,
+    /// Shows the list of the last run and never goes to Telegram, to look at pages with.
+    pub offline: bool,
 }
 
 impl Places {
     /// Uses the session the Kotlin app is signed in with when there is one. Only one of the two can
     /// have it open at a time, which TDLib sees to with a lock.
-    pub fn find(natives: PathBuf, home: Option<PathBuf>, own: bool) -> Places {
+    pub fn find(natives: PathBuf, home: Option<PathBuf>, own: bool, offline: bool) -> Places {
         let local = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default());
         let home = home.unwrap_or_else(|| local.join("TMPlayer-rs"));
         let old = local.join("TMPlayer");
-        let shared = !own && old.join("tdlib").join("td.binlog").is_file();
+        let shared = !own && !offline && old.join("tdlib").join("td.binlog").is_file();
         let (database, files) = if shared {
             let named = std::env::var("TMPLAYER_CACHE_DIR").ok().map(|v| PathBuf::from(v.trim().trim_matches('"'))).filter(|p| p.is_absolute());
             let roaming = PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("TMPlayer");
@@ -222,7 +224,7 @@ impl Places {
         } else {
             (home.join("tdlib"), home.join("cache"))
         };
-        Places { natives, home, database, files, shared }
+        Places { natives, home, database, files, shared, offline }
     }
 
     pub fn old_app(&self) -> Option<&Path> {
@@ -331,6 +333,10 @@ impl Core {
         {
             let mut m = self.model();
             *m = Model::default();
+            if self.places.offline {
+                m.auth = Auth::Ready;
+                return;
+            }
             if API_ID.parse::<i64>().is_err() || API_HASH.is_empty() {
                 m.auth = Auth::Failed("This build has no Telegram API ID. Put TG_API_ID and TG_API_HASH in local.properties and build again.".into());
                 return;
