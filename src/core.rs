@@ -1,0 +1,1045 @@
+//! Telegram on one side, the UI on the other. The UI reads [`Model`] and calls [`Core`]'s methods,
+//! none of which wait; answers land in the model from TDLib's thread and wake the UI.
+
+use std::cmp::Reverse;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use crossbeam_channel::{Receiver, Sender};
+use parking_lot::{Mutex, MutexGuard};
+use serde_json::{json, Value};
+
+use crate::media::{Picture, Video};
+use crate::store::{now, Download, Store, Streamed};
+use crate::stream::Hub;
+use crate::td::{int, Answer, Td};
+
+const API_ID: &str = env!("TG_API_ID");
+const API_HASH: &str = env!("TG_API_HASH");
+const PAGE: i64 = 100;
+const WAIT: Duration = Duration::from_secs(30);
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Auth {
+    #[default]
+    Starting,
+    Phone,
+    /// A link to show as a QR code, for a phone that is signed in to scan.
+    Qr(String),
+    /// Where Telegram says it sent the code.
+    Code(String),
+    Password(String),
+    Ready,
+    /// The session is open in the other app.
+    Busy,
+    Failed(String),
+    Closed,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Chat {
+    pub id: i64,
+    pub title: String,
+    pub photo: Picture,
+    pub order: i64,
+    /// The chat does not allow what is in it to be saved.
+    pub locked: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum FeedKey {
+    Chat(i64, String),
+    Everywhere(String),
+}
+
+#[derive(Clone, Debug)]
+struct Cursor {
+    filter: &'static str,
+    next: Value,
+    /// Everything newer than this has been seen by this cursor.
+    frontier: i64,
+    done: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct Feed {
+    items: Vec<Arc<Video>>,
+    seen: HashSet<(i64, i64)>,
+    cursors: Vec<Cursor>,
+    waiting: usize,
+    /// How many of `items` no later page can slip something between.
+    pub shown: usize,
+    pub error: Option<String>,
+    used: u64,
+}
+
+impl Feed {
+    fn new() -> Feed {
+        let cursor = |filter| Cursor { filter, next: Value::Null, frontier: i64::MAX, done: false };
+        Feed {
+            items: vec![],
+            seen: HashSet::new(),
+            cursors: vec![cursor("searchMessagesFilterVideo"), cursor("searchMessagesFilterDocument")],
+            waiting: 0,
+            shown: 0,
+            error: None,
+            used: 0,
+        }
+    }
+
+    pub fn videos(&self) -> &[Arc<Video>] {
+        &self.items[..self.shown]
+    }
+
+    pub fn loading(&self) -> bool {
+        self.waiting > 0
+    }
+
+    pub fn done(&self) -> bool {
+        self.cursors.iter().all(|c| c.done)
+    }
+
+    fn take(&mut self, at: usize, everywhere: bool, answer: Answer) {
+        self.waiting -= 1;
+        let rank = |v: &Video| if everywhere { v.date } else { v.message };
+        let c = &mut self.cursors[at];
+        match answer {
+            Err(e) => {
+                self.error = Some(e.message);
+                c.done = true;
+            }
+            Ok(a) => {
+                let messages = a["messages"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+                let key = if everywhere { "date" } else { "id" };
+                if let Some(last) = messages.iter().map(|m| int(&m[key])).filter(|n| *n > 0).min() {
+                    c.frontier = c.frontier.min(last);
+                }
+                let next = if everywhere { a["next_offset"].clone() } else { a["next_from_message_id"].clone() };
+                let over = match &next {
+                    Value::String(s) => s.is_empty(),
+                    n => int(n) == 0,
+                };
+                // The same place twice would go round for ever.
+                c.done = over || next == c.next;
+                c.next = next;
+                for v in messages.iter().filter_map(Video::from_message) {
+                    if self.seen.insert((v.chat, v.message)) {
+                        self.items.push(Arc::new(v));
+                    }
+                }
+            }
+        }
+        self.items.sort_by_key(|v| Reverse((rank(v), v.message)));
+        let frontier = self.cursors.iter().filter(|c| !c.done).map(|c| c.frontier).max().unwrap_or(i64::MIN);
+        self.shown = self.items.partition_point(|v| rank(v) >= frontier);
+    }
+}
+
+#[derive(Default)]
+pub struct Model {
+    pub auth: Auth,
+    /// What went wrong with the last thing typed while signing in.
+    pub auth_error: Option<String>,
+    pub auth_busy: bool,
+    chats: HashMap<i64, Chat>,
+    order: Vec<i64>,
+    order_stale: bool,
+    feeds: HashMap<FeedKey, Feed>,
+    /// Videos from the history, asked for again in this run. `None` is one on its way or gone.
+    fresh: HashMap<String, Option<Arc<Video>>>,
+    pub online: bool,
+    pub me: String,
+}
+
+impl Model {
+    /// The chats, in Telegram's own order.
+    pub fn chats(&mut self) -> Vec<Chat> {
+        if std::mem::take(&mut self.order_stale) {
+            self.order = self.chats.values().filter(|c| c.order > 0).map(|c| c.id).collect();
+            self.order.sort_by_key(|id| Reverse((self.chats[id].order, *id)));
+        }
+        self.order.iter().filter_map(|id| self.chats.get(id)).cloned().collect()
+    }
+
+    pub fn chat_title(&self, id: i64) -> &str {
+        self.chats.get(&id).map_or("", |c| &c.title)
+    }
+
+    pub fn feed(&self, key: &FeedKey) -> Option<&Feed> {
+        self.feeds.get(key)
+    }
+
+    fn set_position(&mut self, chat: i64, p: &Value) {
+        if p["list"]["@type"] != "chatListMain" {
+            return;
+        }
+        if let Some(c) = self.chats.get_mut(&chat) {
+            c.order = int(&p["order"]);
+            self.order_stale = true;
+        }
+    }
+}
+
+/// News for the UI that is not a state but a moment.
+pub enum Note {
+    /// A video is fresh from Telegram and can be played.
+    Play(Box<Video>),
+    Problem(String),
+    Done(String),
+}
+
+pub struct Places {
+    pub natives: PathBuf,
+    /// Settings, history and logs of this app.
+    pub home: PathBuf,
+    database: PathBuf,
+    files: PathBuf,
+    /// Whether the session belongs to the Kotlin app as well.
+    pub shared: bool,
+}
+
+impl Places {
+    /// Uses the session the Kotlin app is signed in with when there is one. Only one of the two can
+    /// have it open at a time, which TDLib sees to with a lock.
+    pub fn find(natives: PathBuf, home: Option<PathBuf>, own: bool) -> Places {
+        let local = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default());
+        let home = home.unwrap_or_else(|| local.join("TMPlayer-rs"));
+        let old = local.join("TMPlayer");
+        let shared = !own && old.join("tdlib").join("td.binlog").is_file();
+        let (database, files) = if shared {
+            let named = std::env::var("TMPLAYER_CACHE_DIR").ok().map(|v| PathBuf::from(v.trim().trim_matches('"'))).filter(|p| p.is_absolute());
+            let roaming = PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("TMPlayer");
+            let chosen = [&old, &roaming].iter().find_map(|d| chosen_root(&std::fs::read_to_string(d.join("desktop.properties")).ok()?));
+            let files = match (named, chosen) {
+                (Some(dir), _) => dir.join("cache"),
+                (None, Some(root)) if root.is_dir() => root.join("TMPlayer").join("cache"),
+                _ => old.join("Cache").join("cache"),
+            };
+            (old.join("tdlib"), files)
+        } else {
+            (home.join("tdlib"), home.join("cache"))
+        };
+        Places { natives, home, database, files, shared }
+    }
+
+    pub fn old_app(&self) -> Option<&Path> {
+        self.shared.then(|| self.database.parent()).flatten()
+    }
+
+    /// A copy of the shared session from before this app first touched it.
+    fn back_up(&self) -> std::io::Result<()> {
+        let to = self.home.join("session-before-first-use");
+        if !self.shared || to.exists() {
+            return Ok(());
+        }
+        let part = self.home.join("session-before-first-use.part");
+        std::fs::create_dir_all(&part)?;
+        for name in ["td.binlog", "db.sqlite", "db.sqlite-wal"] {
+            let from = self.database.join(name);
+            if from.exists() {
+                std::fs::copy(from, part.join(name))?;
+            }
+        }
+        std::fs::rename(part, to)
+    }
+}
+
+/// Whether another program holds TDLib's log, which is how TDLib keeps a session to one of them.
+/// It would find out by itself, but only after trying for ten seconds without a word.
+fn in_use(log: &Path) -> bool {
+    match std::fs::OpenOptions::new().read(true).write(true).open(log) {
+        // Dropping the file lets go of the lock.
+        Ok(f) => matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)),
+        // A sharing or lock violation. A file that is not there yet is nobody's.
+        Err(e) => matches!(e.raw_os_error(), Some(32 | 33)),
+    }
+}
+
+/// Where the Kotlin app was told to keep its cache, from its `desktop.properties`.
+fn chosen_root(properties: &str) -> Option<PathBuf> {
+    ["cache_root=", "storage_root="].iter().find_map(|name| {
+        let raw = properties.lines().find_map(|l| l.trim().strip_prefix(name))?;
+        // Java escapes backslashes and colons with a backslash.
+        let (mut out, mut escaped) = (String::new(), false);
+        for c in raw.chars() {
+            if c == '\\' && !escaped {
+                escaped = true;
+            } else {
+                out.push(c);
+                escaped = false;
+            }
+        }
+        let p = PathBuf::from(out.trim());
+        p.is_absolute().then_some(p)
+    })
+}
+
+pub struct Core {
+    pub places: Places,
+    pub store: Store,
+    pub hub: Arc<Hub>,
+    model: Mutex<Model>,
+    td: Mutex<Option<Arc<Td>>>,
+    notes: (Sender<Note>, Receiver<Note>),
+    /// Files wanted whole, by TDLib's number: a download the viewer asked for.
+    wanted: Mutex<HashMap<i32, Download>>,
+    /// Pictures that came in, for the image loader.
+    pub pictures: (Sender<(i32, String)>, Receiver<(i32, String)>),
+    asked_pictures: Mutex<HashSet<i32>>,
+    playing: Mutex<Option<Video>>,
+    wake: Box<dyn Fn() + Send + Sync>,
+    closing: AtomicBool,
+}
+
+impl Core {
+    pub fn start(places: Places, wake: impl Fn() + Send + Sync + 'static) -> Arc<Core> {
+        let store = Store::open(places.home.join("data.json"));
+        if let Some(old) = places.old_app() {
+            if !store.get().imported {
+                let past = crate::store::import(old);
+                store.edit(|d| {
+                    for (k, w) in past {
+                        d.watch.entry(k).or_insert(w);
+                    }
+                    d.imported = true;
+                });
+            }
+        }
+        let core = Arc::new(Core {
+            places,
+            store,
+            hub: Default::default(),
+            model: Default::default(),
+            td: Default::default(),
+            notes: crossbeam_channel::unbounded(),
+            wanted: Default::default(),
+            pictures: crossbeam_channel::unbounded(),
+            asked_pictures: Default::default(),
+            playing: Default::default(),
+            wake: Box::new(wake),
+            closing: AtomicBool::new(false),
+        });
+        core.connect();
+        core
+    }
+
+    /// Starts TDLib, or starts it again after the other app was closed or the session ended.
+    pub fn connect(self: &Arc<Core>) {
+        {
+            let mut m = self.model();
+            *m = Model::default();
+            if API_ID.parse::<i64>().is_err() || API_HASH.is_empty() {
+                m.auth = Auth::Failed("This build has no Telegram API ID. Put TG_API_ID and TG_API_HASH in local.properties and build again.".into());
+                return;
+            }
+        }
+        if in_use(&self.places.database.join("td.binlog")) {
+            self.model().auth = Auth::Busy;
+            (self.wake)();
+            return;
+        }
+        self.hub.forget();
+        self.asked_pictures.lock().clear();
+        let core = Arc::downgrade(self);
+        let started = Td::start(&self.places.natives, &self.places.home.join("tdlib.log"), move |td, v| {
+            if let Some(core) = core.upgrade() {
+                core.update(td, v);
+            }
+        });
+        match started {
+            Ok(td) => {
+                self.hub.connect(td.clone());
+                *self.td.lock() = Some(td);
+            }
+            Err(e) => self.model().auth = Auth::Failed(e),
+        }
+    }
+
+    pub fn model(&self) -> MutexGuard<'_, Model> {
+        self.model.lock()
+    }
+
+    pub fn notes(&self) -> &Receiver<Note> {
+        &self.notes.1
+    }
+
+    fn note(&self, n: Note) {
+        let _ = self.notes.0.send(n);
+        (self.wake)();
+    }
+
+    fn td(&self) -> Option<Arc<Td>> {
+        self.td.lock().clone()
+    }
+
+    /// Runs on TDLib's thread for every update.
+    fn update(self: &Arc<Core>, td: &Arc<Td>, v: Value) {
+        let mut wake = true;
+        match v["@type"].as_str().unwrap_or("") {
+            "updateAuthorizationState" => self.authorization(td, &v["authorization_state"]),
+            "updateFile" => wake = self.file(&v["file"]),
+            "updateNewChat" => {
+                let c = &v["chat"];
+                let id = int(&c["id"]);
+                let mut m = self.model();
+                m.chats.insert(id, Chat { id, title: c["title"].as_str().unwrap_or("").into(), photo: photo(&c["photo"]), order: 0, locked: c["has_protected_content"] == true });
+                for p in c["positions"].as_array().into_iter().flatten() {
+                    m.set_position(id, p);
+                }
+            }
+            "updateChatPosition" => self.model().set_position(int(&v["chat_id"]), &v["position"]),
+            "updateChatLastMessage" | "updateChatDraftMessage" => {
+                let mut m = self.model();
+                for p in v["positions"].as_array().into_iter().flatten() {
+                    m.set_position(int(&v["chat_id"]), p);
+                }
+            }
+            "updateChatTitle" => {
+                if let Some(c) = self.model().chats.get_mut(&int(&v["chat_id"])) {
+                    c.title = v["title"].as_str().unwrap_or("").into();
+                }
+            }
+            "updateChatHasProtectedContent" => {
+                if let Some(c) = self.model().chats.get_mut(&int(&v["chat_id"])) {
+                    c.locked = v["has_protected_content"] == true;
+                }
+            }
+            "updateChatPhoto" => {
+                if let Some(c) = self.model().chats.get_mut(&int(&v["chat_id"])) {
+                    c.photo = photo(&v["photo"]);
+                }
+            }
+            "updateConnectionState" => self.model().online = v["state"]["@type"] == "connectionStateReady",
+            _ => wake = false,
+        }
+        if wake {
+            (self.wake)();
+        }
+    }
+
+    fn authorization(self: &Arc<Core>, td: &Arc<Td>, s: &Value) {
+        let kind = s["@type"].as_str().unwrap_or("");
+        log::info!("telegram: {kind}");
+        if kind == "authorizationStateWaitTdlibParameters" {
+            if let Err(e) = self.places.back_up() {
+                // Most likely the other app holds the files, which TDLib says better below.
+                log::warn!("the session could not be copied: {e}");
+            }
+            let request = json!({
+                "@type": "setTdlibParameters",
+                "use_test_dc": false,
+                "database_directory": self.places.database.to_string_lossy(),
+                "files_directory": self.places.files.to_string_lossy(),
+                "database_encryption_key": "",
+                "use_file_database": true,
+                "use_chat_info_database": true,
+                "use_message_database": true,
+                "use_secret_chats": false,
+                "api_id": API_ID.parse::<i64>().unwrap_or(0),
+                "api_hash": API_HASH,
+                "system_language_code": "en",
+                "device_model": "TMPlayer (Rust)",
+                "system_version": "Windows",
+                "application_version": env!("CARGO_PKG_VERSION"),
+            });
+            let core = self.clone();
+            td.then(request, move |a| {
+                if let Err(e) = a {
+                    log::error!("TDLib parameters: {e}");
+                    let locked = e.message.to_lowercase().contains("lock");
+                    core.model().auth = if locked { Auth::Busy } else { Auth::Failed(e.message) };
+                    (core.wake)();
+                }
+            });
+            return;
+        }
+        let mut m = self.model();
+        m.auth_busy = false;
+        m.auth_error = None;
+        m.auth = match kind {
+            "authorizationStateWaitPhoneNumber" => Auth::Phone,
+            "authorizationStateWaitOtherDeviceConfirmation" => Auth::Qr(s["link"].as_str().unwrap_or("").into()),
+            "authorizationStateWaitCode" => Auth::Code(
+                match s["code_info"]["type"]["@type"].as_str().unwrap_or("") {
+                    "authenticationCodeTypeTelegramMessage" => "Telegram sent a code to your other devices.",
+                    "authenticationCodeTypeSms" => "Telegram sent a code by SMS.",
+                    "authenticationCodeTypeCall" => "Telegram is calling you with a code.",
+                    _ => "Telegram sent you a code.",
+                }
+                .into(),
+            ),
+            "authorizationStateWaitPassword" => Auth::Password(s["password_hint"].as_str().unwrap_or("").into()),
+            "authorizationStateReady" => Auth::Ready,
+            "authorizationStateClosed" => Auth::Closed,
+            "authorizationStateClosing" | "authorizationStateLoggingOut" => return,
+            _ => Auth::Failed("This account needs a step this app does not know. Sign in with the Telegram app first.".into()),
+        };
+        let ready = m.auth == Auth::Ready;
+        drop(m);
+        if ready {
+            self.load_chats(td);
+            let core = self.clone();
+            td.then(json!({"@type": "getMe"}), move |a| {
+                if let Ok(u) = a {
+                    core.model().me = format!("{} {}", u["first_name"].as_str().unwrap_or(""), u["last_name"].as_str().unwrap_or("")).trim().into();
+                    (core.wake)();
+                }
+            });
+            let core = self.clone();
+            let _ = std::thread::Builder::new().name("after sign in".into()).spawn(move || {
+                core.resume_downloads();
+                core.trim();
+            });
+        }
+    }
+
+    fn load_chats(self: &Arc<Core>, td: &Arc<Td>) {
+        let (core, again) = (self.clone(), td.clone());
+        td.then(json!({"@type": "loadChats", "chat_list": {"@type": "chatListMain"}, "limit": 200}), move |a| {
+            // 404 means there are no more.
+            if a.is_ok() {
+                core.load_chats(&again);
+            }
+        });
+    }
+
+    /// Takes one step of signing in: what was typed, or a wish for a QR code.
+    pub fn sign_in(self: &Arc<Core>, request: Value) {
+        let Some(td) = self.td() else { return };
+        {
+            let mut m = self.model();
+            m.auth_busy = true;
+            m.auth_error = None;
+        }
+        let core = self.clone();
+        td.then(request, move |a| {
+            let mut m = core.model();
+            m.auth_busy = false;
+            if let Err(e) = a {
+                m.auth_error = Some(match e.message.as_str() {
+                    "PHONE_NUMBER_INVALID" => "That phone number is not valid. Include the country code.".into(),
+                    "PHONE_CODE_INVALID" => "That code is not right.".into(),
+                    "PASSWORD_HASH_INVALID" => "That password is not right.".into(),
+                    other => other.to_string(),
+                });
+            }
+            drop(m);
+            (core.wake)();
+        });
+    }
+
+    /// Loads the next page of a feed, or its first. Does nothing while one is on its way.
+    pub fn more(self: &Arc<Core>, key: &FeedKey) {
+        let Some(td) = self.td() else { return };
+        let mut m = self.model();
+        if m.auth != Auth::Ready {
+            return;
+        }
+        if !m.feeds.contains_key(key) && m.feeds.len() >= 24 {
+            if let Some(old) = m.feeds.iter().filter(|(_, f)| f.waiting == 0).min_by_key(|(_, f)| f.used).map(|(k, _)| k.clone()) {
+                m.feeds.remove(&old);
+            }
+        }
+        let feed = m.feeds.entry(key.clone()).or_insert_with(Feed::new);
+        feed.used = now();
+        if feed.waiting > 0 || feed.done() {
+            return;
+        }
+        // Only the cursors holding the list back: the ones with the newest frontier.
+        let front = feed.cursors.iter().filter(|c| !c.done).map(|c| c.frontier).max().unwrap_or(0);
+        let due: Vec<(usize, Value)> = feed
+            .cursors
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| !c.done && c.frontier == front)
+            .map(|(i, c)| {
+                let filter = json!({"@type": c.filter});
+                let request = match key {
+                    FeedKey::Chat(chat, query) => json!({"@type": "searchChatMessages", "chat_id": chat, "query": query,
+                        "from_message_id": if c.next.is_null() { json!(0) } else { c.next.clone() }, "offset": 0, "limit": PAGE, "filter": filter}),
+                    FeedKey::Everywhere(query) => json!({"@type": "searchMessages", "query": query,
+                        "offset": c.next.as_str().unwrap_or(""), "limit": PAGE, "filter": filter}),
+                };
+                (i, request)
+            })
+            .collect();
+        feed.waiting = due.len();
+        drop(m);
+        let everywhere = matches!(key, FeedKey::Everywhere(_));
+        for (i, request) in due {
+            let (core, key) = (self.clone(), key.clone());
+            td.then(request, move |a| {
+                let again = {
+                    let mut m = core.model();
+                    let Some(feed) = m.feeds.get_mut(&key) else { return };
+                    let before = feed.shown;
+                    feed.take(i, everywhere, a);
+                    // A page of files with no video in it is no answer: go on by itself.
+                    feed.waiting == 0 && feed.shown == before && !feed.done()
+                };
+                if again {
+                    core.more(&key);
+                }
+                (core.wake)();
+            });
+        }
+    }
+
+    pub fn refresh(self: &Arc<Core>, key: &FeedKey) {
+        {
+            let mut m = self.model();
+            if m.feeds.get(key).is_some_and(|f| f.waiting > 0) {
+                return;
+            }
+            m.feeds.remove(key);
+        }
+        self.more(key);
+    }
+
+    /// Asks Telegram for the message again, whose file number and access are only good for now,
+    /// and says [`Note::Play`] when it is here.
+    pub fn open(self: &Arc<Core>, video: &Video) {
+        let Some(td) = self.td() else { return };
+        let (core, title) = (self.clone(), video.title.clone());
+        self.message(&td, video.chat, video.message, move |v| match v {
+            Ok(v) => core.note(Note::Play(Box::new(v))),
+            Err(e) => core.note(Note::Problem(format!("\"{title}\" could not be opened: {e}"))),
+        });
+    }
+
+    /// A video from the history as Telegram has it now. TDLib's file ids are only good for one
+    /// run, and an old one may be another file's, so until the answer is here it has none.
+    pub fn fresh(self: &Arc<Core>, video: &Video) -> Arc<Video> {
+        let key = video.key();
+        let known = self.model().fresh.get(&key).cloned();
+        if let Some(Some(v)) = known {
+            return v;
+        }
+        if let (None, Some(td)) = (known, self.td()) {
+            self.model().fresh.insert(key.clone(), None);
+            let core = self.clone();
+            self.message(&td, video.chat, video.message, move |v| {
+                if let Ok(v) = v {
+                    core.model().fresh.insert(key, Some(Arc::new(v)));
+                    (core.wake)();
+                }
+            });
+        }
+        let mut old = video.clone();
+        old.file = 0;
+        old.thumb.file = 0;
+        Arc::new(old)
+    }
+
+    fn message(self: &Arc<Core>, td: &Arc<Td>, chat: i64, message: i64, then: impl FnOnce(Result<Video, String>) + Send + 'static) {
+        let (core, again) = (self.clone(), td.clone());
+        // A chat TDLib has not loaded since it started is unknown to it until asked for.
+        td.then(json!({"@type": "getChat", "chat_id": chat}), move |_| {
+            again.then(json!({"@type": "getMessage", "chat_id": chat, "message_id": message}), move |a| {
+                then(match a {
+                    Err(e) if e.code == 404 => Err("the message is no longer in the chat.".into()),
+                    Err(e) => Err(e.message),
+                    Ok(m) => {
+                        core.hub.absorb(Video::file_in(&m));
+                        Video::from_message(&m).ok_or_else(|| "the message has no video any more.".into())
+                    }
+                });
+            });
+        });
+    }
+
+    // Streaming and the cache.
+
+    pub fn stream_opened(&self, video: &Video) {
+        *self.playing.lock() = Some(video.clone());
+        self.store.edit(|d| {
+            d.streamed.retain(|s| (s.chat, s.message) != (video.chat, video.message));
+            d.streamed.push(Streamed { chat: video.chat, message: video.message, bytes: 0, last: now() });
+        });
+    }
+
+    /// Stops pulling the video in. A download of the same file, whose place streaming moved,
+    /// is pointed back at what it still lacks.
+    pub fn stream_closed(self: &Arc<Core>) {
+        let Some(video) = self.playing.lock().take() else { return };
+        let state = self.hub.get(video.file).unwrap_or_default();
+        self.store.edit(|d| {
+            if let Some(s) = d.streamed.iter_mut().find(|s| (s.chat, s.message) == (video.chat, video.message)) {
+                s.bytes = state.downloaded;
+                s.last = now();
+            }
+        });
+        let Some(td) = self.td() else { return };
+        if self.wanted.lock().contains_key(&video.file) {
+            td.send(download_request(video.file));
+        } else {
+            td.send(json!({"@type": "cancelDownloadFile", "file_id": video.file, "only_if_pending": false}));
+        }
+        let core = self.clone();
+        let _ = std::thread::Builder::new().name("trim".into()).spawn(move || core.trim());
+    }
+
+    /// Deletes what this app streamed beyond the limit, oldest first. Files it did not stream,
+    /// which may be the other app's downloads, are never touched.
+    fn trim(self: &Arc<Core>) {
+        let Some(td) = self.td() else { return };
+        let (limit, mut all) = {
+            let d = self.store.get();
+            (d.settings.cache_gb as u64 * 1024 * 1024 * 1024, d.streamed.clone())
+        };
+        all.sort_by_key(|s| Reverse(s.last));
+        let mut total = 0;
+        for s in all {
+            total += s.bytes;
+            let busy = self.playing.lock().as_ref().is_some_and(|v| (v.chat, v.message) == (s.chat, s.message));
+            if total > limit && !busy {
+                self.drop_cached(&td, &s);
+                total -= s.bytes;
+            }
+        }
+    }
+
+    fn drop_cached(self: &Arc<Core>, td: &Arc<Td>, s: &Streamed) {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        self.message(td, s.chat, s.message, move |v| {
+            let _ = tx.send(v);
+        });
+        let gone = match rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(Ok(v)) if self.wanted.lock().contains_key(&v.file) => false,
+            Ok(Ok(v)) => td.call(json!({"@type": "deleteFile", "file_id": v.file}), Duration::from_secs(5)).is_ok(),
+            // The message is gone, and TDLib's file with it as far as this app can reach.
+            Ok(Err(_)) => true,
+            Err(_) => false,
+        };
+        if gone {
+            self.store.edit(|d| d.streamed.retain(|x| (x.chat, x.message) != (s.chat, s.message)));
+        }
+    }
+
+    pub fn cached_bytes(&self) -> u64 {
+        self.store.get().streamed.iter().map(|s| s.bytes).sum()
+    }
+
+    pub fn clear_cache(self: &Arc<Core>) {
+        let core = self.clone();
+        let _ = std::thread::Builder::new().name("clear".into()).spawn(move || {
+            let Some(td) = core.td() else { return };
+            let all = core.store.get().streamed.clone();
+            for s in &all {
+                core.drop_cached(&td, s);
+            }
+            core.note(Note::Done("Streamed videos were cleared.".into()));
+        });
+    }
+
+    // Downloads.
+
+    pub fn download_folder(&self) -> PathBuf {
+        let set = self.store.get().settings.download_dir.clone();
+        if !set.is_empty() {
+            return set.into();
+        }
+        PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join("Downloads").join("TMPlayer")
+    }
+
+    /// Saves a copy of a video, where its chat allows one. Returns whether it does.
+    pub fn download(self: &Arc<Core>, video: &Video) -> bool {
+        if video.locked || self.model().chats.get(&video.chat).is_some_and(|c| c.locked) {
+            self.note(Note::Problem("This chat does not allow its videos to be saved.".into()));
+            return false;
+        }
+        let fresh = self.store.edit(|d| {
+            let known = d.downloads.iter_mut().find(|x| x.video.key() == video.key());
+            match known {
+                Some(x) if x.error.is_none() && x.saved.as_ref().is_none_or(|p| p.exists()) => false,
+                Some(x) => {
+                    (x.error, x.saved) = (None, None);
+                    true
+                }
+                None => {
+                    d.downloads.push(Download { video: video.clone(), added: now(), ..Default::default() });
+                    true
+                }
+            }
+        });
+        if fresh {
+            self.begin_download(video.chat, video.message);
+        }
+        true
+    }
+
+    fn resume_downloads(self: &Arc<Core>) {
+        let left: Vec<Video> = self.store.get().downloads.iter().filter(|d| d.saved.is_none() && d.error.is_none()).map(|d| d.video.clone()).collect();
+        for v in left {
+            self.begin_download(v.chat, v.message);
+        }
+    }
+
+    fn begin_download(self: &Arc<Core>, chat: i64, message: i64) {
+        let Some(td) = self.td() else { return };
+        let (core, ask) = (self.clone(), td.clone());
+        self.message(&td, chat, message, move |v| {
+            let key = format!("{chat}_{message}");
+            match v {
+                Err(e) => core.download_ended(&key, Err(e)),
+                Ok(v) => {
+                    let file = v.file;
+                    core.wanted.lock().insert(file, Download { video: v, ..Default::default() });
+                    let after = core.clone();
+                    ask.then(download_request(file), move |a| match a {
+                        // A file already whole sends no update.
+                        Ok(f) => {
+                            after.file(&f);
+                        }
+                        Err(e) => {
+                            after.wanted.lock().remove(&file);
+                            after.download_ended(&key, Err(e.message));
+                        }
+                    });
+                }
+            }
+        });
+    }
+
+    fn download_ended(&self, key: &str, r: Result<PathBuf, String>) {
+        let title = self.store.edit(|d| {
+            let x = d.downloads.iter_mut().find(|x| x.video.key() == key)?;
+            match &r {
+                Ok(p) => x.saved = Some(p.clone()),
+                Err(e) => x.error = Some(e.clone()),
+            }
+            Some(x.video.title.clone())
+        });
+        if let Some(title) = title {
+            self.note(match r {
+                Ok(_) => Note::Done(format!("Downloaded \"{title}\"")),
+                Err(e) => Note::Problem(format!("\"{title}\" was not downloaded: {e}")),
+            });
+        }
+    }
+
+    /// The file number and how much is here, for a download still going.
+    pub fn download_progress(&self, key: &str) -> Option<f32> {
+        let file = *self.wanted.lock().iter().find(|(_, d)| d.video.key() == key)?.0;
+        let s = self.hub.get(file)?;
+        Some(if s.size == 0 { 0.0 } else { (s.downloaded as f64 / s.size as f64) as f32 })
+    }
+
+    /// Takes a download off the list. A saved file stays where it is.
+    pub fn forget_download(&self, key: &str) {
+        let file = self.wanted.lock().iter().find(|(_, d)| d.video.key() == key).map(|(f, _)| *f);
+        if let (Some(file), Some(td)) = (file, self.td()) {
+            self.wanted.lock().remove(&file);
+            td.send(json!({"@type": "cancelDownloadFile", "file_id": file, "only_if_pending": false}));
+        }
+        self.store.edit(|d| d.downloads.retain(|x| x.video.key() != key));
+    }
+
+    /// Takes news of a file. Returns whether the UI may show it.
+    fn file(self: &Arc<Core>, f: &Value) -> bool {
+        let id = f["id"].as_i64().unwrap_or(0) as i32;
+        let whole = f["local"]["is_downloading_completed"] == true;
+        let path = f["local"]["path"].as_str().unwrap_or("").to_string();
+        if self.asked_pictures.lock().contains(&id) {
+            if whole {
+                let _ = self.pictures.0.send((id, path));
+            }
+            return false;
+        }
+        self.hub.absorb(f);
+        if !whole {
+            return self.wanted.lock().contains_key(&id);
+        }
+        let Some(d) = self.wanted.lock().remove(&id) else { return false };
+        let core = self.clone();
+        let _ = std::thread::Builder::new().name("save".into()).spawn(move || {
+            let r = save(Path::new(&path), &core.download_folder(), &d.video);
+            core.download_ended(&d.video.key(), r.map_err(|e| e.to_string()));
+        });
+        true
+    }
+
+    // Pictures.
+
+    pub fn want_picture(self: &Arc<Core>, file: i32) {
+        if file == 0 {
+            return;
+        }
+        self.asked_pictures.lock().insert(file);
+        let Some(td) = self.td() else { return };
+        let core = self.clone();
+        td.then(json!({"@type": "downloadFile", "file_id": file, "priority": 8, "offset": 0, "limit": 0, "synchronous": false}), move |a| {
+            if let Ok(f) = a {
+                core.file(&f);
+            }
+        });
+    }
+
+    // The end.
+
+    pub fn sign_out(&self) {
+        if let Some(td) = self.td() {
+            td.send(json!({"@type": "logOut"}));
+        }
+    }
+
+    /// Lets TDLib write everything down. Without this the other app would find a session in use.
+    pub fn close(self: &Arc<Core>) {
+        if self.closing.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        self.store.flush();
+        let Some(td) = self.td() else { return };
+        // Down to what Settings allow, so nothing over it stays while the app is closed.
+        if self.model().auth == Auth::Ready {
+            self.trim();
+        }
+        let _ = td.call(json!({"@type": "close"}), Duration::from_secs(3));
+        let begun = std::time::Instant::now();
+        while begun.elapsed() < WAIT / 6 && !matches!(self.model().auth, Auth::Closed | Auth::Busy | Auth::Failed(_)) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        self.store.flush();
+    }
+}
+
+fn download_request(file: i32) -> Value {
+    json!({"@type": "downloadFile", "file_id": file, "priority": 16, "offset": 0, "limit": 0, "synchronous": false})
+}
+
+fn photo(p: &Value) -> Picture {
+    Picture {
+        file: p["small"]["id"].as_i64().unwrap_or(0) as i32,
+        mini: p["minithumbnail"]["data"].as_str().unwrap_or("").into(),
+    }
+}
+
+/// A name Windows takes, from one that came from a stranger.
+fn safe_name(v: &Video) -> String {
+    let given = if v.file_name.is_empty() { format!("{}.mp4", v.title) } else { v.file_name.clone() };
+    let clean: String = given.chars().map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '_' } else { c }).collect();
+    let (stem, ending) = match clean.rsplit_once('.') {
+        Some((s, e)) if e.len() <= 5 => (s.to_string(), format!(".{e}")),
+        _ => (clean.clone(), String::new()),
+    };
+    let stem: String = stem.trim_matches(['.', ' ']).chars().take(150).collect();
+    const DEVICES: &[&str] = &["con", "prn", "aux", "nul"];
+    let low = stem.to_lowercase();
+    let device = DEVICES.contains(&low.as_str()) || (low.len() == 4 && (low.starts_with("com") || low.starts_with("lpt")));
+    if stem.is_empty() || device { format!("video {}{ending}", v.message) } else { format!("{stem}{ending}") }
+}
+
+/// Copies a finished file out of TDLib's cache, never over one that is there.
+fn save(from: &Path, folder: &Path, v: &Video) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(folder)?;
+    let name = safe_name(v);
+    let (stem, ending) = name.rsplit_once('.').map_or((name.as_str(), String::new()), |(s, e)| (s, format!(".{e}")));
+    let size = std::fs::metadata(from)?.len();
+    let mut to = folder.join(&name);
+    for n in 2..1000 {
+        if !to.exists() {
+            break;
+        }
+        to = folder.join(format!("{stem} ({n}){ending}"));
+    }
+    let part = to.with_extension("part");
+    let copied = std::fs::copy(from, &part)?;
+    if copied != size {
+        let _ = std::fs::remove_file(&part);
+        return Err(std::io::Error::other("the copy is not complete"));
+    }
+    std::fs::rename(&part, &to)?;
+    Ok(to)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn page(ids: &[i64], next: i64) -> Answer {
+        let messages: Vec<Value> = ids.iter().map(|i| json!({"id": i, "chat_id": 1, "date": i, "content": {"@type": "messageVideo", "video": {"video": {"id": 1}}}})).collect();
+        Ok(json!({"messages": messages, "next_from_message_id": next}))
+    }
+
+    fn ids(f: &Feed) -> Vec<i64> {
+        f.videos().iter().map(|v| v.message).collect()
+    }
+
+    #[test]
+    fn two_kinds_of_message_come_out_as_one_list() {
+        let mut f = Feed::new();
+        f.waiting = 2;
+        f.take(0, false, page(&[90, 80, 70], 70));
+        assert_eq!(ids(&f), [] as [i64; 0], "nothing until both have been heard");
+        f.take(1, false, page(&[85, 20], 20));
+        assert_eq!(ids(&f), [90, 85, 80, 70], "20 waits: an older video may come before it");
+        f.waiting = 1;
+        f.take(0, false, page(&[60, 10], 0));
+        assert_eq!(ids(&f), [90, 85, 80, 70, 60, 20]);
+        f.waiting = 1;
+        f.take(1, false, page(&[], 0));
+        assert!(f.done());
+        assert_eq!(ids(&f), [90, 85, 80, 70, 60, 20, 10]);
+    }
+
+    #[test]
+    fn a_cursor_that_stands_still_ends() {
+        let mut f = Feed::new();
+        for _ in 0..2 {
+            f.waiting = 1;
+            f.take(0, false, page(&[5], 5));
+        }
+        assert!(f.cursors[0].done);
+        f.waiting = 1;
+        f.take(1, false, Err(crate::td::TdError { code: 400, message: "no".into() }));
+        assert_eq!(f.error.as_deref(), Some("no"));
+        assert_eq!(ids(&f), [5]);
+    }
+
+    #[test]
+    fn a_strangers_file_name_stays_in_the_folder() {
+        let n = |s: &str| safe_name(&Video { file_name: s.into(), title: "T".into(), message: 9, ..Default::default() });
+        assert_eq!(n("..\\..\\evil.mkv"), "_.._evil.mkv");
+        assert_eq!(n("C:/a?.mp4"), "C__a_.mp4");
+        assert_eq!(n("con.mp4"), "video 9.mp4");
+        assert_eq!(n("...mkv"), "video 9.mkv");
+        assert_eq!(n(""), "T.mp4");
+        assert!(n(&"x".repeat(400)).len() < 160);
+    }
+
+    #[test]
+    fn a_session_in_use_is_seen() {
+        let path = std::env::temp_dir().join(format!("tmplayer-test-lock-{}", std::process::id()));
+        assert!(!in_use(&path));
+        let held = std::fs::File::create(&path).unwrap();
+        assert!(!in_use(&path));
+        held.lock().unwrap();
+        assert!(in_use(&path));
+        drop(held);
+        assert!(!in_use(&path));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn the_other_apps_cache_folder_is_found() {
+        assert_eq!(chosen_root("volume=1\nstorage_root=E\\:\\\\Video\ncache_root=\n"), Some(PathBuf::from("E:\\Video")));
+        assert_eq!(chosen_root("cache_root=D\\:\\\\C\nstorage_root=E\\:\\\\V"), Some(PathBuf::from("D:\\C")));
+        assert_eq!(chosen_root("storage_root=\n"), None);
+        assert_eq!(chosen_root("storage_root=somewhere"), None);
+    }
+
+    #[test]
+    fn saving_never_replaces_a_file() {
+        let dir = std::env::temp_dir().join(format!("tmplayer-save-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let from = dir.join("source");
+        std::fs::write(&from, b"abc").unwrap();
+        let v = Video { file_name: "a.mp4".into(), ..Default::default() };
+        assert_eq!(save(&from, &dir, &v).unwrap(), dir.join("a.mp4"));
+        assert_eq!(save(&from, &dir, &v).unwrap(), dir.join("a (2).mp4"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
