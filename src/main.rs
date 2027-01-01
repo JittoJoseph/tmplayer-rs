@@ -2,4 +2,7 @@
 // Parts come before what uses them.
 #![allow(dead_code, unused_imports)]
 
+mod gfx;
+mod mpv;
+
 fn main() {}
