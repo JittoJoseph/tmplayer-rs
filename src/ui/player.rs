@@ -739,37 +739,29 @@ impl Player {
             Peek::new(mpv.natives(), core.hub.clone(), self.video.file, &self.address, s.duration, move || ctx.request_repaint())
         });
         let text = p.layout_no_wrap(clock(t), theme::strong(14.0), theme::TEXT);
+        let wide = (area.width() * 0.19).clamp(150.0, 320.0);
+        let most = vec2(wide, wide * 0.5625);
         let (size, picture) = match peek.look(ui.ctx(), t) {
-            Glimpse::Picture(tex) => {
-                let have = tex.resolution_vec2();
-                let wide = (area.width() * 0.19).clamp(150.0, 320.0);
-                (have * (wide / have.x).min(wide * 0.5625 / have.y), Some(tex))
-            }
-            Glimpse::Coming(shape) => {
-                let wide = (area.width() * 0.19).clamp(150.0, 320.0);
-                (vec2(wide.min(wide * 0.5625 * shape), (wide / shape).min(wide * 0.5625)), None)
-            }
+            Glimpse::Picture(tex) => (most.min(vec2(most.y, most.x) * ratio(tex.resolution_vec2())), Some(tex)),
+            Glimpse::Coming(shape) => (most.min(vec2(most.y, most.x) * ratio(vec2(shape, 1.0))), None),
             // Nothing to be had there now: the time alone.
-            Glimpse::Nothing => {
-                let c = pos2(x.clamp(area.left() + text.size().x / 2.0, area.right() - text.size().x / 2.0), area.top() - 14.0);
-                let r = Rect::from_center_size(c, text.size() + vec2(20.0, 10.0));
-                p.rect_filled(r, r.height() / 2.0, theme::glass(0.9));
-                p.galley(c - text.size() / 2.0, text, theme::TEXT);
-                return;
-            }
+            Glimpse::Nothing => (vec2(text.size().x, 0.0), None),
         };
         let middle = x.clamp(area.left() + size.x / 2.0, (area.right() - size.x / 2.0).max(area.left() + size.x / 2.0));
-        let r = Rect::from_min_size(pos2(middle - size.x / 2.0, area.top() - 8.0 - size.y), size);
+        // Under the picture, so it covers none of it, and in the same place without one.
+        p.galley(pos2(middle - text.size().x / 2.0, area.top() - 4.0 - text.size().y), text.clone(), theme::TEXT);
+        if size.y < 1.0 {
+            return;
+        }
+        let r = Rect::from_min_size(pos2(middle - size.x / 2.0, area.top() - 12.0 - text.size().y - size.y), size);
         let shadow = egui::Shadow { offset: [0, 6], blur: 24, spread: 0, color: Color32::from_black_alpha(150) };
         p.add(shadow.as_shape(r, theme::ROUND));
         p.rect_filled(r, theme::ROUND, theme::PANEL);
-        if let Some(tex) = picture {
-            egui::Image::new(&tex).corner_radius(theme::ROUND).paint_at(ui, r);
+        match picture {
+            Some(tex) => _ = egui::Image::new(&tex).corner_radius(theme::ROUND).paint_at(ui, r),
+            None => parts::hole(ui, r),
         }
         p.rect_stroke(r, theme::ROUND, Stroke::new(1.0, Color32::from_white_alpha(46)), egui::StrokeKind::Inside);
-        let b = Rect::from_center_size(pos2(middle, r.bottom() - 20.0), text.size() + vec2(16.0, 6.0));
-        p.rect_filled(b, b.height() / 2.0, theme::glass(0.8));
-        p.galley(b.center() - text.size() / 2.0, text, theme::TEXT);
     }
 
     /// The loudspeaker, whose slider comes out while the pointer is there. Returns where it ends.
@@ -1030,6 +1022,11 @@ fn name(t: &Track) -> String {
         }
     }
     parts.join(" \u{b7} ")
+}
+
+/// Width over height and height over width.
+fn ratio(size: egui::Vec2) -> egui::Vec2 {
+    vec2(size.x / size.y.max(1.0), size.y / size.x.max(0.01))
 }
 
 pub fn button(ui: &mut Ui, at: egui::Pos2, icon: &str, size: f32, tip: &str, on: bool) -> egui::Response {

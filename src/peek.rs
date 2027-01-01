@@ -66,6 +66,8 @@ pub struct Peek {
     hub: Arc<Hub>,
     /// Seconds from one place to the next: a picture stands for all of that.
     step: f64,
+    /// The place the pointer was at last.
+    at: u32,
     asked: Option<u32>,
     seen: Instant,
     shape: f32,
@@ -86,7 +88,7 @@ impl Peek {
         if let Err(e) = started {
             log::warn!("previews: {e}");
         }
-        Peek { say, made, kept: HashMap::new(), hub, step: step(duration), asked: None, seen: Instant::now(), shape: 16.0 / 9.0, count: 0 }
+        Peek { say, made, kept: HashMap::new(), hub, step: step(duration), at: 0, asked: None, seen: Instant::now(), shape: 16.0 / 9.0, count: 0 }
     }
 
     /// What there is of `time` now. What is missing is asked for.
@@ -110,7 +112,8 @@ impl Peek {
             let Some(old) = self.kept.iter().min_by_key(|(_, k)| k.used).map(|(s, _)| *s) else { break };
             self.kept.remove(&old);
         }
-        let slot = (time / self.step).round().max(0.0) as u32;
+        self.at = stay(self.at, time / self.step);
+        let slot = self.at;
         if let Some(k) = self.kept.get_mut(&slot) {
             k.used = self.count;
             match &k.picture {
@@ -155,6 +158,12 @@ impl Drop for Peek {
     }
 }
 
+/// The place a pointer at `x` is at. It keeps the one it has until it is well past the border, since
+/// a hand trembles and every change starts a new picture.
+fn stay(now: u32, x: f64) -> u32 {
+    if (x - now as f64).abs() < 0.65 { now } else { x.round().max(0.0) as u32 }
+}
+
 /// Close enough to tell scenes apart, and far enough that most of a bar is soon known.
 fn step(duration: f64) -> f64 {
     (duration / 600.0).clamp(1.0, 15.0)
@@ -193,7 +202,9 @@ impl Worker {
                 }
                 continue;
             };
+            let begun = Instant::now();
             let got = self.make(time);
+            log::debug!("a picture at {time:.0} s: {} after {} ms", if matches!(got, Ok(Some(_))) { "made" } else { "none" }, begun.elapsed().as_millis());
             self.hub.give_back(self.file);
             match got {
                 Ok(Some(i)) => tell(slot, Made::Picture(i)),
@@ -212,6 +223,7 @@ impl Worker {
         let begun = Instant::now();
         let mut earnest = false;
         let mut left: Option<Instant> = None;
+        let mut doubt: Option<Instant> = None;
         self.hub.missed();
         match &mut self.mpv {
             Some(m) if m.open => m.seek(time),
@@ -223,10 +235,17 @@ impl Worker {
         loop {
             let m = self.mpv.as_mut().expect("just made");
             if m.arrived {
+                // A read cut short because something else is wanted: word of that is on its way.
+                let missed = self.hub.missed() || doubt.is_some();
+                if missed && left.is_none() && doubt.get_or_insert_with(Instant::now).elapsed() < Duration::from_millis(80) {
+                    self.listen(&mut left, Duration::from_millis(20))?;
+                    continue;
+                }
+                let m = self.mpv.as_mut().expect("just made");
                 m.arrived = false;
                 // Without its bytes mpv shows what it had before. One that came although the
                 // pointer has moved on is good for the next time it passes.
-                let near = !self.hub.missed() && m.time().is_some_and(|t| (t - time).abs() < 30.0);
+                let near = !missed && m.time().is_some_and(|t| (t - time).abs() < 30.0);
                 return match m.picture() {
                     Some(i) if near => Ok(Some(i)),
                     _ if left.is_some() => Ok(None),
@@ -246,26 +265,33 @@ impl Worker {
                 self.mpv = None;
                 return if left.is_some() { Ok(None) } else { Err("it took too long".into()) };
             }
-            match self.heard.recv_timeout(Duration::from_millis(50)) {
-                Ok(Say::Events) => m.events(),
-                Ok(Say::Draw) => m.draw(),
-                Ok(Say::Want(slot, time)) => {
-                    self.next = Some((slot, time));
-                    left.get_or_insert_with(Instant::now);
-                }
-                Ok(Say::Rest) => {
-                    self.next = None;
-                    left.get_or_insert_with(Instant::now);
-                }
-                Ok(Say::Stop) | Err(RecvTimeoutError::Disconnected) => {
-                    // Heard again by the loop that ends this thread.
-                    let _ = self.say.send(Say::Stop);
-                    self.next = None;
-                    return Ok(None);
-                }
-                Err(RecvTimeoutError::Timeout) => {}
-            }
+            self.listen(&mut left, Duration::from_millis(50))?;
         }
+    }
+
+    /// Takes what there is to hear while a picture is being made. `left` is since when it is not
+    /// wanted any more.
+    fn listen(&mut self, left: &mut Option<Instant>, longest: Duration) -> Result<(), String> {
+        match self.heard.recv_timeout(longest) {
+            Ok(Say::Events) => self.mpv.iter_mut().for_each(Small::events),
+            Ok(Say::Draw) => self.mpv.iter_mut().for_each(Small::draw),
+            Ok(Say::Want(slot, time)) => {
+                self.next = Some((slot, time));
+                left.get_or_insert_with(Instant::now);
+            }
+            Ok(Say::Rest) => {
+                self.next = None;
+                left.get_or_insert_with(Instant::now);
+            }
+            Ok(Say::Stop) | Err(RecvTimeoutError::Disconnected) => {
+                // Heard again by the loop that ends this thread.
+                let _ = self.say.send(Say::Stop);
+                self.next = None;
+                return Err("closing".into());
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+        Ok(())
     }
 }
 
@@ -581,6 +607,12 @@ mod tests {
         assert_eq!(turned(1), ([2, 3], vec![4, 1, 5, 2, 6, 3]));
         assert_eq!(turned(2), ([3, 2], vec![6, 5, 4, 3, 2, 1]));
         assert_eq!(turned(3), ([2, 3], vec![3, 6, 2, 5, 1, 4]));
+    }
+
+    #[test]
+    fn a_trembling_hand_stays_at_one_place() {
+        assert_eq!((stay(4, 4.55), stay(5, 4.45)), (4, 5));
+        assert_eq!((stay(4, 4.7), stay(4, 90.2), stay(4, -3.0), stay(4, f64::NAN)), (5, 90, 0, 0));
     }
 
     #[test]

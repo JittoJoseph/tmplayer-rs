@@ -66,7 +66,7 @@ cargo test
 
 To work on it: `--offline` shows the list of the last run without going to Telegram, `--home <folder>`
 keeps settings and history elsewhere, and `--aside` opens the window out of sight without taking
-the focus, for a script to drive.
+the focus, for a script to drive. With `TMPLAYER_LOG=debug` set, the log says more about streaming.
 
 How it is put together, and why: [docs/architecture.md](docs/architecture.md).
 

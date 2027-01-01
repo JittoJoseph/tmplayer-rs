@@ -38,7 +38,7 @@ const PRIORITY: i32 = 32;
 /// What a look elsewhere asks for at a time: about one keyframe of a large video.
 const LOOK: u64 = 2 * MB;
 /// The longest it may keep the download.
-const LENT: Duration = Duration::from_secs(4);
+const LENT: Duration = Duration::from_secs(6);
 /// The share of the distance ahead that playback must have on disk for that: eleven seconds.
 const RESERVE: u64 = 16;
 
@@ -417,8 +417,10 @@ impl Stream {
         }
         let Some(begun) = *since else {
             if !self.hub.spare(self.id, state) {
+                log::debug!("no look at {} MB: playback needs the download", pos >> 20);
                 return false;
             }
+            log::debug!("a look at {} MB", pos >> 20);
             *since = Some(Instant::now());
             *self.hub.lent.lock() = Some(Instant::now() + LENT);
             let coming = state.active && state.offset <= pos && pos <= state.offset + state.prefix + NEAR;
@@ -430,7 +432,11 @@ impl Stream {
         };
         let refused = state.error.is_some() && begun.elapsed() > Duration::from_millis(300);
         // Not lent any more: playback took it back, or it was long enough.
-        !refused && self.hub.is_lent()
+        let on = !refused && self.hub.is_lent();
+        if !on {
+            log::debug!("the look at {} MB ends after {} ms: {:?}", pos >> 20, begun.elapsed().as_millis(), state.error);
+        }
+        on
     }
 
     /// Points TDLib at `pos`, unless it is about to get there by itself.
