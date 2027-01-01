@@ -2,6 +2,7 @@
 // Parts come before what uses them.
 #![allow(dead_code, unused_imports)]
 
+mod cast;
 mod core;
 mod gfx;
 mod images;
