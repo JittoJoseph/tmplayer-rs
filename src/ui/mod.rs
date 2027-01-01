@@ -1,11 +1,13 @@
 //! Every screen but the player's. The pages are in files of their own; here are what they share:
 //! the frame around them, the cards, the rows and the way from one page to another.
 
+mod home;
 mod library;
 mod parts;
 pub mod player;
 mod settings;
 pub mod theme;
+mod title;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -67,6 +69,7 @@ pub struct Screens {
     art: String,
     /// Where each row stands and where it is going.
     rows: HashMap<String, (f32, f32)>,
+    home: home::State,
     seasons: HashMap<String, u32>,
     clips: bool,
     ground: [f32; 3],
@@ -161,6 +164,7 @@ impl Screens {
             opening: None,
             art: String::new(),
             rows: HashMap::new(),
+            home: home::State::default(),
             seasons: HashMap::new(),
             clips: false,
             ground: [theme::BACK.r() as f32, theme::BACK.g() as f32, theme::BACK.b() as f32],
@@ -216,6 +220,7 @@ impl Screens {
     pub fn close(&mut self, mpv: &Mpv) {
         if let Some(mut p) = self.player.take() {
             p.close(&self.core, mpv);
+            self.home.stale = true;
         }
     }
 
@@ -685,6 +690,7 @@ impl Screens {
             }
             let mut f = Flow { origin, width: full.width(), gutter: (full.width() * 0.045).clamp(24.0, 84.0), y: 0.0, screen: full, ground };
             match &page {
+                Page::Home => self.home(ui, &mut f),
                 Page::Browse => self.browse(ui, &mut f),
                 Page::Chats => self.chats(ui, &mut f),
                 Page::List => self.list(ui, &mut f),
@@ -692,7 +698,7 @@ impl Screens {
                 Page::Downloads => self.downloads(ui, &mut f),
                 Page::Settings => self.settings(ui, &mut f),
                 Page::Chat(id) => self.chat(ui, &mut f, *id),
-                Page::Home | Page::Title(_) => f.y = TOP,
+                Page::Title(key) => self.title_page(ui, &mut f, key),
             }
             stops = focusable(ui);
             ui.allocate_rect(Rect::from_min_size(origin, vec2(full.width(), f.y + 48.0)), Sense::hover());
@@ -1152,6 +1158,7 @@ impl Screens {
                 d.watch.remove(&v.key());
             }
         });
+        self.home.stale = true;
     }
 
     fn listed(&self, t: &Title) -> bool {
