@@ -1,0 +1,1276 @@
+//! Every screen but the player's. The pages are in files of their own; here are what they share:
+//! the frame around them, the cards, the rows and the way from one page to another.
+
+mod parts;
+pub mod player;
+pub mod theme;
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use egui::{pos2, vec2, Align2, Color32, CornerRadius, Key, Rect, Response, RichText, Sense, Stroke, Ui, Vec2};
+use serde_json::json;
+
+use crate::core::{Auth, Chat, Core, FeedKey, Note};
+use crate::images::Images;
+use crate::media::{bytes, clock, Picture, Video};
+use crate::meta::{Look, Meta, Work};
+use crate::mpv::Mpv;
+use crate::names::Name;
+use crate::shelf::{gather, Item, Names, Shelf, Title};
+use crate::store::{now, Listed};
+use parts::{disc, hole, lift, raised, ring, words, Flow};
+use player::{Ask, Player};
+use theme::icon;
+
+#[derive(Clone, Debug, PartialEq)]
+enum Page {
+    Home,
+    /// Every title, narrowed to a kind or a language.
+    Browse,
+    Chats,
+    List,
+    Search,
+    Downloads,
+    Settings,
+    Chat(i64),
+    Title(String),
+}
+
+/// A video asked for and not here yet.
+struct Opening {
+    key: String,
+    queue: Vec<Arc<Video>>,
+    since: Instant,
+}
+
+pub struct Screens {
+    core: Arc<Core>,
+    images: Images,
+    meta: Meta,
+    names: Names,
+    /// Every title seen in this run, with all of its videos seen so far.
+    known: HashMap<String, Arc<Title>>,
+    shelves: HashMap<FeedKey, (usize, Arc<Shelf>)>,
+    /// What was latest when the app last ran, shown until Telegram has answered.
+    before: Vec<Arc<Video>>,
+    saved: usize,
+    /// The way here: the last is the page on screen.
+    pages: Vec<Page>,
+    pub player: Option<Player>,
+    opening: Option<Opening>,
+    /// The picture to look at while a video opens.
+    art: String,
+    /// Where each row stands and where it is going.
+    rows: HashMap<String, (f32, f32)>,
+    seasons: HashMap<String, u32>,
+    clips: bool,
+    ground: [f32; 3],
+    tint: Color32,
+    /// The arrow keys are in use, so the place they are at is shown.
+    keys: bool,
+    /// What the keys have just arrived at, for the view to follow. egui's own `gained_focus` is
+    /// never true after an arrow, as the focus moves between two frames.
+    came: Option<egui::Id>,
+    was: Option<egui::Id>,
+    /// The focus is in a row, which moves it sideways by itself.
+    in_row: bool,
+    /// What can have the focus in the bar over the page.
+    bar: Vec<egui::Id>,
+    chat_filter: String,
+    query: String,
+    asked: (String, Instant),
+    toast: Option<(String, bool, Instant)>,
+    form: String,
+    sure: bool,
+    /// How many of the latest videos are asked for.
+    reach: usize,
+    folder: (crossbeam_channel::Sender<String>, crossbeam_channel::Receiver<String>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Move {
+    Drag,
+    Minimise,
+    Maximise,
+    Close,
+    Resize(winit::window::ResizeDirection),
+}
+
+pub struct Drawn {
+    /// Whether any of the UI is on screen; only a playing video with its controls hidden has none.
+    pub visible: bool,
+    /// Whether the video shows through.
+    pub video: bool,
+    pub back: Color32,
+    pub toggle_fullscreen: bool,
+    pub leave_fullscreen: bool,
+    pub window: Option<Move>,
+}
+
+/// How many of the latest videos Home is made from. Browse asks for more at its end.
+const LIBRARY: usize = 1000;
+const TOP: f32 = 64.0;
+
+fn key_for_art(core: &Core) -> String {
+    let own = core.store.get().settings.tmdb_key.trim().to_string();
+    if own.is_empty() { env!("TMDB_API_KEY").into() } else { own }
+}
+
+/// What was drawn so far and can have the focus.
+fn focusable(ui: &Ui) -> Vec<(egui::Id, Rect)> {
+    let layer = ui.layer_id();
+    ui.ctx().viewport(|v| v.this_pass.widgets.get_layer(layer).filter(|w| w.enabled && w.sense.is_focusable() && w.rect.is_positive()).map(|w| (w.id, w.rect)).collect())
+}
+
+/// The one above or below `from`: of those in the nearest row, the one closest to being in line.
+fn beside(from: Rect, all: &[(egui::Id, Rect)], down: bool) -> Option<egui::Id> {
+    let gap = |r: &Rect| if down { r.top() - from.bottom() } else { from.top() - r.bottom() };
+    let past: Vec<_> = all.iter().filter(|(_, r)| gap(r) > -2.0).collect();
+    let near = past.iter().map(|(_, r)| gap(r)).min_by(f32::total_cmp)?;
+    // A row's heading has a link, which must not win over a card that is right in line.
+    let cost = |r: &Rect| gap(r) + (r.center().x - from.center().x).abs();
+    past.into_iter().filter(|(_, r)| gap(r) < near + 110.0).min_by(|a, b| cost(&a.1).total_cmp(&cost(&b.1))).map(|s| s.0)
+}
+
+impl Screens {
+    pub fn new(core: Arc<Core>, wake: impl Fn() + Clone + Send + Sync + 'static) -> Screens {
+        let home = core.places.home.clone();
+        let before = std::fs::read(home.join("latest.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        Screens {
+            images: Images::new(home.join("pictures"), wake.clone()),
+            meta: Meta::start(home.join("artwork"), key_for_art(&core), wake),
+            reach: LIBRARY,
+            core,
+            names: Names::default(),
+            known: HashMap::new(),
+            shelves: HashMap::new(),
+            before,
+            saved: 0,
+            pages: vec![Page::Home],
+            player: None,
+            opening: None,
+            art: String::new(),
+            rows: HashMap::new(),
+            seasons: HashMap::new(),
+            clips: false,
+            ground: [theme::BACK.r() as f32, theme::BACK.g() as f32, theme::BACK.b() as f32],
+            tint: theme::BACK,
+            keys: false,
+            came: None,
+            was: None,
+            in_row: false,
+            bar: vec![],
+            chat_filter: String::new(),
+            query: String::new(),
+            asked: (String::new(), Instant::now()),
+            toast: None,
+            form: String::new(),
+            sure: false,
+            folder: crossbeam_channel::unbounded(),
+        }
+    }
+
+    pub fn reset_images(&mut self, wake: impl Fn() + Clone + Send + 'static) {
+        self.images = Images::new(self.core.places.home.join("pictures"), wake);
+    }
+
+    /// Plays a file from the disk, given on the command line.
+    pub fn play_file(&mut self, mpv: &Mpv, path: &str) {
+        self.art.clear();
+        self.player = Some(Player::local(&self.core, mpv, path));
+    }
+
+    /// For the benchmark: the first long video of the latest ones.
+    pub fn play_any(&mut self) {
+        if self.player.is_some() || self.opening.is_some() {
+            return;
+        }
+        let key = FeedKey::Everywhere(String::new());
+        let found = self.core.model().feed(&key).and_then(|f| f.videos().iter().find(|v| v.seconds > 600).cloned());
+        if let Some(v) = found {
+            self.play(&v, vec![]);
+        }
+    }
+
+    pub fn pin_controls(&mut self, on: bool) {
+        if let Some(p) = &mut self.player {
+            p.pinned = on;
+        }
+    }
+
+    /// Once a second. Returns whether there is something new to draw.
+    pub fn tick(&mut self, mpv: &Mpv) -> bool {
+        self.player.as_mut().is_some_and(|p| p.tick(&self.core, mpv))
+    }
+
+    pub fn close(&mut self, mpv: &Mpv) {
+        if let Some(mut p) = self.player.take() {
+            p.close(&self.core, mpv);
+        }
+    }
+
+    pub fn frame(&mut self, ui: &mut Ui, mpv: &Mpv, fullscreen: bool, maximised: bool) -> Drawn {
+        let core = self.core.clone();
+        let ctx = ui.ctx().clone();
+        self.images.begin(&ctx, &core);
+        ui.input(|i| {
+            for e in &i.events {
+                match e {
+                    egui::Event::Key { key: Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight | Key::Tab, pressed: true, .. } => self.keys = true,
+                    egui::Event::PointerMoved(_) if i.pointer.delta().length() > 1.0 => self.keys = false,
+                    egui::Event::PointerButton { .. } => self.keys = false,
+                    _ => {}
+                }
+            }
+        });
+        let focus = ui.memory(|m| m.focused());
+        self.came = focus.filter(|_| self.keys && focus != self.was);
+        self.was = focus;
+        for n in core.notes().try_iter() {
+            match n {
+                Note::Play(v) => {
+                    // An answer to a video the viewer has since turned away from is dropped.
+                    if self.opening.as_ref().is_some_and(|o| o.key == v.key()) {
+                        let queue = self.opening.take().expect("just seen").queue;
+                        self.close(mpv);
+                        let heading = self.heading(&v);
+                        let want = self.want(&v);
+                        let next = Player::after(&queue, &v).map(|n| {
+                            let h = self.heading(&n);
+                            (n, h)
+                        });
+                        self.player = Some(Player::open(&core, mpv, *v, queue, heading, next, want));
+                    }
+                }
+                Note::Problem(t) => {
+                    self.opening = None;
+                    self.toast = Some((t, false, Instant::now()));
+                }
+                Note::Done(t) => self.toast = Some((t, true, Instant::now())),
+            }
+        }
+        if let Ok(f) = self.folder.1.try_recv() {
+            core.store.edit(|d| d.settings.download_dir = f);
+        }
+
+        let mut out = Drawn { visible: true, video: false, back: theme::BACK, toggle_fullscreen: false, leave_fullscreen: false, window: None };
+        let mut buttons = !fullscreen;
+        if let Some(mut p) = self.player.take() {
+            if !p.ready(mpv) {
+                self.curtain(ui, p.since(), false);
+            }
+            let (ask, drawn) = p.show(ui, &core, mpv, fullscreen);
+            out.video = true;
+            out.visible = drawn;
+            buttons &= p.controls();
+            let queue = p.queue();
+            self.player = Some(p);
+            match ask {
+                Ask::Nothing => {}
+                Ask::ToggleFullscreen => out.toggle_fullscreen = true,
+                Ask::DragWindow => out.window = Some(Move::Drag),
+                Ask::Open(v) => {
+                    self.close(mpv);
+                    self.play(&v, queue);
+                }
+                Ask::Close => {
+                    self.close(mpv);
+                    out.leave_fullscreen = true;
+                }
+            }
+            if self.player.is_none() {
+                ctx.request_repaint();
+            }
+        } else if let Some(since) = self.opening.as_ref().map(|o| o.since) {
+            out.video = true;
+            self.curtain(ui, since, true);
+            if ui.input(|i| i.key_pressed(Key::Escape) || i.key_pressed(Key::Backspace)) {
+                self.opening = None;
+                out.leave_fullscreen = true;
+            }
+        } else {
+            let auth = core.model().auth.clone();
+            // While Telegram starts, what was here last time already is.
+            if auth == Auth::Ready || auth == Auth::Starting && !self.before.is_empty() {
+                self.shell(ui, &mut out, fullscreen);
+            } else {
+                self.sign_in(ui, auth);
+            }
+            if ui.input(|i| i.key_pressed(Key::F11)) {
+                out.toggle_fullscreen = true;
+            }
+        }
+        if buttons {
+            self.window_buttons(ui, &mut out, maximised);
+        }
+        self.toasts(ui, &mut out.visible);
+        out
+    }
+
+    /// What is looked at while a video opens: its own picture, going dark.
+    fn curtain(&mut self, ui: &mut Ui, since: Instant, spin: bool) {
+        let full = ui.max_rect();
+        ui.painter().rect_filled(full, 0.0, Color32::BLACK);
+        let t = (since.elapsed().as_secs_f32() / 0.45).min(1.0);
+        let art = self.art.clone();
+        if let Some(t2) = self.backdrop(&art, full.width() * ui.ctx().pixels_per_point()) {
+            let light = 1.0 - 0.62 * t;
+            parts::cover(ui, full, &t2.0, CornerRadius::ZERO, Color32::from_gray((255.0 * light) as u8));
+        }
+        if t < 1.0 {
+            ui.ctx().request_repaint();
+        }
+        if spin {
+            egui::Spinner::new().size(46.0).color(theme::TEXT).paint_at(ui, Rect::from_center_size(full.center(), vec2(46.0, 46.0)));
+        }
+    }
+
+    /// The sharpest copy of a wide picture there is now, for a place this many pixels wide.
+    fn backdrop(&mut self, name: &str, pixels: f32) -> Option<(egui::TextureHandle, Color32)> {
+        let small = self.images.web(name, "w1280");
+        if pixels > 1500.0 && small.is_some() {
+            return self.images.web(name, "original").or(small);
+        }
+        small
+    }
+
+    fn play(&mut self, v: &Arc<Video>, queue: Vec<Arc<Video>>) {
+        let n = self.names.of(v);
+        self.art = match self.work(&n) {
+            Look::Here(w) => w.backdrop.clone(),
+            _ => String::new(),
+        };
+        self.opening = Some(Opening { key: v.key(), queue, since: Instant::now() });
+        self.core.open(v);
+    }
+
+    fn play_title(&mut self, t: &Title) {
+        let (item, _) = t.next(&self.core.store.get());
+        self.play(&item.video, t.queue(&item));
+    }
+
+    /// What the player calls a video: its title, and the episode or the chat it is from.
+    /// What the player calls a video: its title, and its year or episode. Where it came from and
+    /// what its file is called are nothing to look at while watching.
+    fn heading(&mut self, v: &Video) -> (String, String) {
+        let n = self.names.of(v);
+        if !n.known {
+            return (n.title.clone(), String::new());
+        }
+        let work = self.work(&n).here();
+        let title = work.as_ref().map_or_else(|| n.title.clone(), |w| w.title.clone());
+        if !n.show() {
+            let year = work.as_ref().and_then(|w| w.year).or(n.year);
+            return (title, year.map_or_else(String::new, |y| y.to_string()));
+        }
+        let name = self.episode(&n, work.as_deref()).map(|e| e.title).filter(|t| !t.is_empty()).unwrap_or_else(|| n.episode_title.clone());
+        let second = if name.is_empty() { n.code() } else { format!("{}  \u{b7}  {name}", n.code()) };
+        (title, second)
+    }
+
+    fn want(&mut self, v: &Video) -> crate::subs::Want {
+        let n = self.names.of(v);
+        let work = if n.known { self.work(&n).here() } else { None };
+        crate::subs::Want {
+            tmdb: work.as_ref().map_or(0, |w| w.id),
+            title: work.as_ref().map_or_else(|| n.title.clone(), |w| w.title.clone()),
+            episode: n.season.zip(n.episode),
+        }
+    }
+
+    fn work(&mut self, n: &Name) -> Look<Arc<Work>> {
+        if !self.core.store.get().settings.artwork { Look::Nothing } else { self.meta.work(n) }
+    }
+
+    fn episode(&mut self, n: &Name, w: Option<&Work>) -> Option<crate::meta::Episode> {
+        let all = self.meta.season(w?, n.season?).here()?;
+        all.iter().find(|e| Some(e.number) == n.episode).cloned()
+    }
+
+    // Titles.
+
+    /// The videos of a feed put together into titles, done again only when there are more of them.
+    fn shelf(&mut self, key: &FeedKey, videos: &[Arc<Video>]) -> Arc<Shelf> {
+        let stamp = videos.len() ^ videos.first().map_or(0, |v| v.message as usize) ^ videos.last().map_or(0, |v| (v.message as usize) << 1);
+        if let Some((s, shelf)) = self.shelves.get(key) {
+            if *s == stamp {
+                return shelf.clone();
+            }
+        }
+        if self.shelves.len() > 40 {
+            self.shelves.clear();
+        }
+        let shelf = Arc::new(gather(&mut self.names, videos));
+        for t in &shelf.titles {
+            self.learn(t);
+        }
+        self.shelves.insert(key.clone(), (stamp, shelf.clone()));
+        shelf
+    }
+
+    fn learn(&mut self, t: &Arc<Title>) {
+        let Some(had) = self.known.get(&t.key) else {
+            self.known.insert(t.key.clone(), t.clone());
+            return;
+        };
+        let mut items = t.items.clone();
+        for i in &had.items {
+            match items.iter_mut().find(|j| (j.video.chat, j.video.message) == (i.video.chat, i.video.message)) {
+                // The one that TDLib can still show a picture of.
+                Some(j) if j.video.file == 0 => *j = i.clone(),
+                Some(_) => {}
+                None => items.push(i.clone()),
+            }
+        }
+        items.sort_by_key(|i| std::cmp::Reverse((i.video.date, i.video.message)));
+        self.known.insert(t.key.clone(), Arc::new(Title { key: t.key.clone(), name: t.name.clone(), items }));
+    }
+
+    /// The title a single video belongs to, with everything else known of it.
+    fn title_of(&mut self, v: &Arc<Video>) -> Option<Arc<Title>> {
+        let n = self.names.of(v);
+        if !n.known {
+            return None;
+        }
+        let key = n.key();
+        let has = self.known.get(&key).is_some_and(|t| t.items.iter().any(|i| (i.video.chat, i.video.message) == (v.chat, v.message)));
+        if !has {
+            self.learn(&Arc::new(Title { key: key.clone(), name: n.clone(), items: vec![Item { video: v.clone(), name: n }] }));
+        }
+        self.known.get(&key).cloned()
+    }
+
+    /// The latest videos of every chat, more of them coming in as they load.
+    fn latest(&mut self) -> Arc<Shelf> {
+        let key = FeedKey::Everywhere(String::new());
+        let (videos, loading, done) = match self.core.model().feed(&key) {
+            Some(f) => (f.videos().to_vec(), f.loading(), f.done()),
+            None => (vec![], false, false),
+        };
+        if !loading && !done && videos.len() < self.reach {
+            self.core.more(&key);
+        }
+        if !done && videos.len() < self.before.len() {
+            // What was here last time stays until Telegram has sent as much.
+            let have: std::collections::HashSet<_> = videos.iter().map(|v| (v.chat, v.message)).collect();
+            let mut both = videos;
+            both.extend(self.before.iter().filter(|v| !have.contains(&(v.chat, v.message))).cloned());
+            return self.shelf(&FeedKey::Everywhere("\u{0}".into()), &both);
+        }
+        if videos.len() != self.saved {
+            self.saved = videos.len();
+            let (path, some) = (self.core.places.home.join("latest.json"), videos[..videos.len().min(LIBRARY)].to_vec());
+            std::thread::spawn(move || {
+                let tmp = path.with_extension("tmp");
+                if serde_json::to_vec(&some).is_ok_and(|b| std::fs::write(&tmp, b).is_ok()) {
+                    let _ = std::fs::rename(tmp, path);
+                }
+            });
+        }
+        self.shelf(&key, &videos)
+    }
+
+    fn go(&mut self, to: Page) {
+        if self.pages.last() != Some(&to) {
+            self.pages.push(to);
+            if self.pages.len() > 40 {
+                self.pages.remove(1);
+            }
+        }
+        self.sure = false;
+    }
+
+    fn back(&mut self) -> bool {
+        let more = self.pages.len() > 1;
+        if more {
+            self.pages.pop();
+        }
+        more
+    }
+
+    fn say(&mut self, text: String) {
+        self.toast = Some((text, true, Instant::now()));
+    }
+
+    fn toasts(&mut self, ui: &Ui, visible: &mut bool) {
+        let Some((text, good, at)) = &self.toast else { return };
+        let left = 5.0 - at.elapsed().as_secs_f32();
+        if left <= 0.0 {
+            self.toast = None;
+            return;
+        }
+        *visible = true;
+        let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("toast")));
+        let g = p.layout(text.clone(), theme::body(14.0), theme::TEXT, 460.0);
+        let full = ui.ctx().content_rect();
+        let size = g.size() + vec2(44.0, 24.0);
+        let r = Rect::from_min_size(pos2(full.center().x - size.x / 2.0, full.bottom() - size.y - 110.0), size);
+        p.rect_filled(r, 14.0, theme::RAISED);
+        p.circle_filled(pos2(r.left() + 18.0, r.top() + 21.0), 4.0, if *good { theme::ACCENT } else { theme::BAD });
+        p.galley(r.min + vec2(32.0, 12.0), g, theme::TEXT);
+        ui.ctx().request_repaint_after(Duration::from_secs_f32(left + 0.01));
+    }
+
+    // Signing in.
+
+    fn sign_in(&mut self, ui: &mut Ui, auth: Auth) {
+        let core = self.core.clone();
+        let (error, busy) = {
+            let m = core.model();
+            (m.auth_error.clone(), m.auth_busy)
+        };
+        let width = 380.0;
+        let full = ui.max_rect();
+        let area = Rect::from_min_size(pos2(full.center().x - width / 2.0, full.top() + (full.height() * 0.22).max(24.0)), vec2(width, full.height() * 0.75));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
+            let heading = |ui: &mut Ui, title: &str, text: &str| {
+                ui.label(RichText::new(title).font(theme::display(28.0)));
+                ui.add_space(2.0);
+                ui.label(RichText::new(text).color(theme::SOFT));
+                ui.add_space(14.0);
+            };
+            let mut typed = |ui: &mut Ui, hint: &str, secret: bool, go: &str| -> Option<String> {
+                let edit = egui::TextEdit::singleline(&mut self.form).hint_text(hint).password(secret).desired_width(f32::INFINITY).margin(vec2(12.0, 10.0));
+                let r = ui.add(edit);
+                if !r.has_focus() && !r.lost_focus() {
+                    r.request_focus();
+                }
+                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                ui.add_space(4.0);
+                let click = primary(ui, if busy { "One moment" } else { go }, !busy && !self.form.trim().is_empty());
+                (click || enter && !busy && !self.form.trim().is_empty()).then(|| std::mem::take(&mut self.form))
+            };
+            match auth {
+                Auth::Starting => {
+                    ui.vertical_centered(|ui| ui.add(egui::Spinner::new().size(36.0).color(theme::SOFT)));
+                }
+                Auth::Busy => {
+                    heading(ui, "TMPlayer is already open", "Both apps use the same Telegram sign in, and only one can have it open. Close the other TMPlayer and this one goes on by itself.");
+                    let every = Duration::from_secs(2);
+                    if self.asked.1.elapsed() > every {
+                        self.asked.1 = Instant::now();
+                        core.connect();
+                    }
+                    ui.ctx().request_repaint_after(every);
+                }
+                Auth::Failed(e) => {
+                    heading(ui, "Telegram could not start", &e);
+                    if primary(ui, "Try again", true) {
+                        core.connect();
+                    }
+                }
+                Auth::Closed => {
+                    heading(ui, "Signed out", "Sign in again to see your chats.");
+                    if primary(ui, "Sign in", true) {
+                        core.connect();
+                    }
+                }
+                Auth::Phone => {
+                    heading(ui, "Sign in to Telegram", "TMPlayer plays the videos in your own chats. Scan a code with your phone, or type your number.");
+                    if primary(ui, "Show a QR code", !busy) {
+                        core.sign_in(json!({"@type": "requestQrCodeAuthentication", "other_user_ids": []}));
+                    }
+                    ui.add_space(14.0);
+                    if let Some(n) = typed(ui, "Phone number, with country code", false, "Send me a code") {
+                        core.sign_in(json!({"@type": "setAuthenticationPhoneNumber", "phone_number": n.trim(), "settings": null}));
+                    }
+                }
+                Auth::Qr(link) => {
+                    heading(ui, "Scan with your phone", "In Telegram on your phone: Settings, Devices, Link Desktop Device.");
+                    qr(ui, &link);
+                    ui.add_space(14.0);
+                    ui.label(RichText::new("Or type your number instead").color(theme::SOFT));
+                    if let Some(n) = typed(ui, "Phone number, with country code", false, "Send me a code") {
+                        core.sign_in(json!({"@type": "setAuthenticationPhoneNumber", "phone_number": n.trim(), "settings": null}));
+                    }
+                }
+                Auth::Code(how) => {
+                    heading(ui, "Enter the code", &how);
+                    if let Some(c) = typed(ui, "Code", false, "Continue") {
+                        core.sign_in(json!({"@type": "checkAuthenticationCode", "code": c.trim()}));
+                    }
+                }
+                Auth::Password(hint) => {
+                    let text = if hint.is_empty() { "This account has two step verification.".into() } else { format!("This account has two step verification. Your hint: {hint}") };
+                    heading(ui, "Enter your password", &text);
+                    if let Some(p) = typed(ui, "Password", true, "Continue") {
+                        core.sign_in(json!({"@type": "checkAuthenticationPassword", "password": p}));
+                    }
+                }
+                Auth::Ready => {}
+            }
+            if let Some(e) = error {
+                ui.add_space(8.0);
+                ui.label(RichText::new(e).color(theme::BAD));
+            }
+        });
+    }
+
+    // The frame around the pages.
+
+    fn shell(&mut self, ui: &mut Ui, out: &mut Drawn, fullscreen: bool) {
+        let typing = ui.ctx().text_edit_focused();
+        let (find, leave) = ui.input(|i| {
+            let find = i.modifiers.command && i.key_pressed(Key::F) || !typing && i.key_pressed(Key::Slash);
+            (find, i.key_pressed(Key::Escape) || !typing && i.key_pressed(Key::Backspace) || i.pointer.button_pressed(egui::PointerButton::Extra1))
+        });
+        if find {
+            self.go(Page::Search);
+        }
+        if leave && !self.back() && fullscreen {
+            out.leave_fullscreen = true;
+        }
+        let page = self.pages.last().cloned().unwrap_or(Page::Home);
+        // The arrows go from what has the focus to what is beside it, so something must have it.
+        self.in_row = false;
+        let arrow = ui.input(|i| [Key::ArrowUp, Key::ArrowDown, Key::ArrowLeft, Key::ArrowRight].into_iter().any(|k| i.key_pressed(k)));
+        if arrow && ui.memory(|m| m.focused().is_none()) {
+            ui.memory_mut(|m| m.move_focus(egui::FocusDirection::Next));
+        }
+
+        // The page's colour follows its artwork, slowly.
+        let want = parts::mix(theme::BACK, self.tint, 0.3);
+        let dt = ui.input(|i| i.stable_dt).min(0.1);
+        let step = 1.0 - (-dt * 5.0).exp();
+        let mut moving = false;
+        for (c, w) in self.ground.iter_mut().zip([want.r(), want.g(), want.b()]) {
+            let gap = w as f32 - *c;
+            moving |= gap.abs() > 0.4;
+            *c += if gap.abs() > 0.4 { gap * step } else { gap };
+        }
+        if moving {
+            ui.ctx().request_repaint();
+        }
+        let ground = Color32::from_rgb(self.ground[0].round() as u8, self.ground[1].round() as u8, self.ground[2].round() as u8);
+        out.back = ground;
+        self.tint = theme::BACK;
+
+        let full = ui.max_rect();
+        let id = format!("{page:?}");
+        let mut scrolled = 0.0;
+        let mut stops = vec![];
+        egui::ScrollArea::vertical().id_salt(&id).auto_shrink(false).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show_viewport(ui, |ui, view| {
+            let origin = ui.max_rect().min;
+            scrolled = view.top();
+            // Rows and some others say more exactly what is to be seen, and overrule this.
+            if let Some(r) = self.came.filter(|id| !self.bar.contains(id)).and_then(|id| ui.ctx().viewport(|v| v.prev_pass.widgets.get(id).map(|w| w.rect))) {
+                ui.scroll_to_rect(r.expand2(vec2(0.0, 90.0)), None);
+            }
+            let mut f = Flow { origin, width: full.width(), gutter: (full.width() * 0.045).clamp(24.0, 84.0), y: 0.0, screen: full, ground };
+            f.y = TOP;
+            stops = focusable(ui);
+            ui.allocate_rect(Rect::from_min_size(origin, vec2(full.width(), f.y + 48.0)), Sense::hover());
+        });
+        if self.pages.last() != Some(&page) {
+            ui.ctx().request_repaint();
+        }
+        self.nav(ui, out, &page, scrolled);
+        let all = focusable(ui);
+        self.bar = all.iter().skip(stops.len()).map(|s| s.0).collect();
+        self.up_and_down(ui, &stops, &all);
+    }
+
+    /// Up and down go to the nearest row, and in it to what is closest. egui looks only within a
+    /// quarter circle, where there may be nothing, and would take the bar for a row above.
+    fn up_and_down(&self, ui: &Ui, page: &[(egui::Id, Rect)], all: &[(egui::Id, Rect)]) {
+        let Some(at) = ui.memory(|m| m.focused()) else { return };
+        let Some((_, from)) = all.iter().find(|s| s.0 == at).filter(|_| !egui::Popup::is_any_open(ui.ctx())) else { return };
+        if !ui.ctx().text_edit_focused() {
+            let horizontal_arrows = self.in_row;
+            ui.memory_mut(|m| m.set_focus_lock_filter(at, egui::EventFilter { vertical_arrows: true, horizontal_arrows, ..Default::default() }));
+        }
+        let down = ui.input(|i| i.key_pressed(Key::ArrowDown));
+        if !down && !ui.input(|i| i.key_pressed(Key::ArrowUp)) {
+            return;
+        }
+        let bar: &[_] = if down || self.bar.contains(&at) { &[] } else { &all[page.len()..] };
+        if let Some(to) = beside(*from, page, down).or_else(|| beside(*from, bar, down)) {
+            ui.memory_mut(|m| m.request_focus(to));
+            ui.ctx().request_repaint();
+        }
+    }
+
+    /// The way around: a bar of glass floating over the top of the page.
+    fn nav(&mut self, ui: &mut Ui, out: &mut Drawn, page: &Page, scrolled: f32) {
+        let full = ui.max_rect();
+        let strip = Rect::from_min_size(full.min, vec2(full.width(), TOP));
+        let dark = (scrolled / 160.0).clamp(0.0, 1.0);
+        if dark > 0.0 {
+            parts::fade(ui.painter(), Rect::from_min_size(full.min, vec2(full.width(), TOP + 46.0)), Color32::from_rgb(self.ground[0] as u8, self.ground[1] as u8, self.ground[2] as u8).gamma_multiply(0.96 * dark), Align2::CENTER_TOP);
+        }
+        let hold = ui.interact(strip, ui.scope_id().with("hold"), Sense::CLICK | Sense::DRAG);
+        if hold.double_clicked() {
+            out.window = Some(Move::Maximise);
+        } else if hold.drag_started_by(egui::PointerButton::Primary) {
+            out.window = Some(Move::Drag);
+        }
+        let middle = full.top() + 36.0;
+        if self.pages.len() > 1 && disc(ui, pos2(full.left() + 38.0, middle), 38.0, icon::BACK, "Back (Esc)", false, self.keys).clicked() {
+            self.back();
+        }
+
+        let wide = full.width() > 900.0;
+        let places = [
+            (Page::Home, icon::HOME, "Home"),
+            (Page::Browse, icon::BROWSE, "Browse"),
+            (Page::List, icon::LIST, "My List"),
+            (Page::Downloads, icon::DOWNLOAD, "Downloads"),
+            (Page::Search, icon::SEARCH, "Search"),
+            (Page::Settings, icon::SETTINGS, "Settings"),
+        ];
+        let p = ui.painter().clone();
+        let sizes: Vec<f32> = places
+            .iter()
+            .map(|(to, _, name)| {
+                let only_mark = !wide || matches!(to, Page::Search | Page::Settings);
+                if only_mark { 42.0 } else { p.layout_no_wrap((*name).into(), theme::strong(14.0), theme::TEXT).size().x + 32.0 }
+            })
+            .collect();
+        let bar = Rect::from_center_size(pos2(full.center().x, middle), vec2(sizes.iter().sum::<f32>() + 10.0, 46.0));
+        p.rect_filled(bar, 23.0, theme::glass(0.72 + 0.24 * dark));
+        p.rect_stroke(bar, 23.0, Stroke::new(1.0, Color32::from_white_alpha(22)), egui::StrokeKind::Inside);
+        let at = match page {
+            Page::Chat(_) | Page::Chats => Page::Settings,
+            Page::Title(_) => self.pages.iter().rev().find(|p| !matches!(p, Page::Title(_) | Page::Chat(_))).cloned().unwrap_or(Page::Home),
+            p => p.clone(),
+        };
+        let mut x = bar.left() + 5.0;
+        for ((to, mark, name), w) in places.into_iter().zip(sizes) {
+            let r = Rect::from_min_size(pos2(x, bar.top() + 5.0), vec2(w, 36.0));
+            x += w;
+            let resp = ui.interact(r, ui.scope_id().with(("nav", name)), Sense::click());
+            let on = at == to;
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, name));
+            let t = lift(ui, &resp, self.keys);
+            if on {
+                p.rect_filled(r, 18.0, Color32::from_gray(236));
+            } else if t > 0.0 {
+                p.rect_filled(r, 18.0, Color32::from_white_alpha((36.0 * t) as u8));
+            }
+            if self.keys && resp.has_focus() {
+                p.rect_stroke(r, 18.0, Stroke::new(2.0, Color32::WHITE), egui::StrokeKind::Outside);
+            }
+            let ink = if on { theme::INK } else { parts::mix(theme::SOFT, theme::TEXT, t) };
+            if w == 42.0 {
+                p.text(r.center(), Align2::CENTER_CENTER, mark, theme::icons(16.0), ink);
+                resp.clone().on_hover_text(name);
+            } else {
+                p.text(r.center(), Align2::CENTER_CENTER, name, theme::strong(14.0), ink);
+            }
+            if resp.clicked() {
+                // A place in the bar is a fresh start, not one more step.
+                self.pages.truncate(1);
+                self.go(to);
+            }
+        }
+    }
+
+    fn window_buttons(&mut self, ui: &mut Ui, out: &mut Drawn, maximised: bool) {
+        let full = ui.max_rect();
+        let middle = full.top() + 24.0;
+        let mut x = full.right() - 30.0;
+        for (what, mark, tip) in [
+            (Move::Close, icon::SHUT, "Close"),
+            (Move::Maximise, if maximised { icon::RESTORE } else { icon::MAXIMISE }, if maximised { "Restore" } else { "Maximise" }),
+            (Move::Minimise, icon::MINIMISE, "Minimise"),
+        ] {
+            let r = Rect::from_center_size(pos2(x, middle), vec2(36.0, 32.0));
+            let resp = ui.interact(r, ui.scope_id().with(("window", tip.len(), x as i32)), Sense::CLICK);
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
+            let t = lift(ui, &resp, false);
+            let fill = if what == Move::Close { Color32::from_rgb(210, 48, 56).gamma_multiply(t) } else { Color32::from_white_alpha((44.0 * t) as u8) };
+            ui.painter().rect_filled(r, 9.0, theme::glass(0.38));
+            ui.painter().rect_filled(r, 9.0, fill);
+            ui.painter().text(r.center(), Align2::CENTER_CENTER, mark, theme::icons(10.5), theme::TEXT);
+            if resp.clicked() {
+                out.window = Some(what);
+            }
+            x -= 42.0;
+        }
+        if maximised {
+            return;
+        }
+        // The window has no border of its own to pull at.
+        use winit::window::ResizeDirection::*;
+        let Some(at) = ui.input(|i| i.pointer.hover_pos()) else { return };
+        let e = 6.0;
+        let (l, r, t, b) = (at.x < full.left() + e, at.x > full.right() - e, at.y < full.top() + e, at.y > full.bottom() - e);
+        let (to, cursor) = match (l, r, t, b) {
+            (true, _, true, _) => (NorthWest, egui::CursorIcon::ResizeNorthWest),
+            (_, true, true, _) => (NorthEast, egui::CursorIcon::ResizeNorthEast),
+            (true, _, _, true) => (SouthWest, egui::CursorIcon::ResizeSouthWest),
+            (_, true, _, true) => (SouthEast, egui::CursorIcon::ResizeSouthEast),
+            (true, ..) => (West, egui::CursorIcon::ResizeWest),
+            (_, true, ..) => (East, egui::CursorIcon::ResizeEast),
+            (_, _, true, _) => (North, egui::CursorIcon::ResizeNorth),
+            (_, _, _, true) => (South, egui::CursorIcon::ResizeSouth),
+            _ => return,
+        };
+        ui.ctx().set_cursor_icon(cursor);
+        if ui.input(|i| i.pointer.primary_pressed()) {
+            out.window = Some(Move::Resize(to));
+        }
+    }
+
+    // Rows and cards.
+
+    /// Left and right go along the cards and stop at either end, where egui would look for
+    /// something further off. `cards` are those drawn, in order.
+    fn along(&mut self, ui: &Ui, cards: &[egui::Id]) {
+        let Some(at) = ui.memory(|m| m.focused()).and_then(|f| cards.iter().position(|c| *c == f)) else { return };
+        self.in_row = true;
+        let by = ui.input(|i| i.key_pressed(Key::ArrowRight) as isize - i.key_pressed(Key::ArrowLeft) as isize);
+        if let Some(to) = at.checked_add_signed(by).filter(|_| by != 0).and_then(|i| cards.get(i)) {
+            ui.memory_mut(|m| m.request_focus(*to));
+            ui.ctx().request_repaint();
+        }
+    }
+
+    /// A heading over what follows. Returns whether its "See all" was clicked.
+    fn heading_line(&mut self, ui: &mut Ui, f: &mut Flow, text: &str, all: bool) -> bool {
+        let at = f.at(f.gutter);
+        let g = words(ui.painter(), text, theme::strong(21.0), theme::TEXT, f.inner() - 100.0, 1);
+        let right = at.x + g.size().x;
+        ui.painter().galley(at, g, theme::TEXT);
+        f.y += 42.0;
+        if !all {
+            return false;
+        }
+        let r = Rect::from_min_size(pos2(right + 14.0, at.y + 1.0), vec2(74.0, 28.0));
+        let resp = ui.interact(r, ui.scope_id().with(("all", text)), Sense::click());
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("See all: {text}")));
+        if self.came == Some(resp.id) {
+            ui.scroll_to_rect(r.expand2(vec2(0.0, 120.0)), None);
+        }
+        let t = lift(ui, &resp, self.keys);
+        ui.painter().text(r.left_center() + vec2(0.0, 2.0), Align2::LEFT_CENTER, "See all", theme::strong(13.5), parts::mix(theme::FAINT, theme::TEXT, t));
+        ui.painter().text(r.left_center() + vec2(56.0 + 3.0 * t, 2.0), Align2::CENTER_CENTER, icon::RIGHT, theme::icons(10.0), parts::mix(theme::FAINT, theme::TEXT, t));
+        resp.clicked()
+    }
+
+    /// Cards side by side, reaching past both margins, moved by the wheel, by its arrows or by
+    /// the keys. Only the ones on screen are drawn.
+    #[allow(clippy::too_many_arguments)]
+    fn row(&mut self, ui: &mut Ui, f: &mut Flow, id: &str, n: usize, card: Vec2, gap: f32, start: usize, mut draw: impl FnMut(&mut Screens, &mut Ui, usize, Rect) -> Response) {
+        let top = f.origin.y + f.y;
+        let area = Rect::from_min_size(pos2(f.origin.x, top), vec2(f.width, card.y));
+        f.y += card.y;
+        if !area.expand2(vec2(0.0, 320.0)).intersects(f.screen) || n == 0 {
+            return;
+        }
+        let step = card.x + gap;
+        let most = (n as f32 * step - gap - f.inner()).max(0.0);
+        let (mut now, mut to) = self.rows.get(id).copied().unwrap_or_else(|| {
+            let x = (start as f32 * step).min(most);
+            (x, x)
+        });
+        let over = ui.rect_contains_pointer(area);
+        if over {
+            to -= ui.input(|i| i.smooth_scroll_delta().x);
+        }
+        let old = ui.clip_rect();
+        ui.set_clip_rect(area.expand2(vec2(0.0, 22.0)).intersect(old));
+        let x0 = area.left() + f.gutter;
+        let first = ((now - f.gutter) / step).floor().max(0.0) as usize;
+        let last = (((now + f.width) / step).ceil() as usize + 1).min(n);
+        let mut cards = vec![];
+        for i in first.saturating_sub(1)..last {
+            let r = Rect::from_min_size(pos2(x0 + i as f32 * step - now, top), card);
+            let resp = draw(self, ui, i, r);
+            cards.push(resp.id);
+            if self.came == Some(resp.id) {
+                let x = i as f32 * step;
+                to = to.clamp(x + card.x - f.inner(), x.max(0.0));
+                ui.scroll_to_rect(r.expand2(vec2(0.0, 90.0)), None);
+            }
+        }
+        self.along(ui, &cards);
+        to = to.clamp(0.0, most);
+        // The arrows, under the pointer only.
+        let page = (f.inner() / step).floor().max(1.0) * step;
+        for (shown, x, by, mark, tip) in [(to > 1.0, area.left() + f.gutter * 0.5, -page, icon::LEFT, "Back"), (to < most - 1.0, area.right() - f.gutter * 0.5, page, icon::RIGHT, "More")] {
+            let t = ui.ctx().animate_bool_with_time(ui.scope_id().with(("arrow", id, tip)), over && shown && !self.keys, 0.15);
+            if t > 0.01 {
+                let c = pos2(x, top + card.x.min(card.y) * 0.5);
+                let r = Rect::from_center_size(c, vec2(42.0, 42.0));
+                let resp = ui.interact(r, ui.scope_id().with(("arrow button", id, tip)), Sense::CLICK);
+                let h = lift(ui, &resp, false);
+                ui.painter().circle_filled(c, 21.0 + h, theme::glass(0.9 * t));
+                ui.painter().circle_stroke(c, 21.0 + h, Stroke::new(1.0, Color32::from_white_alpha((50.0 * t) as u8)));
+                ui.painter().text(c, Align2::CENTER_CENTER, mark, theme::icons(14.0), theme::TEXT.gamma_multiply(t));
+                if resp.clicked() {
+                    to = (to + by).clamp(0.0, most);
+                }
+            }
+        }
+        ui.set_clip_rect(old);
+        let gap = to - now;
+        if gap.abs() > 0.5 {
+            let dt = ui.input(|i| i.stable_dt).min(0.05);
+            now += gap * (1.0 - (-dt * 13.0).exp());
+            ui.ctx().request_repaint();
+        } else {
+            now = to;
+        }
+        self.rows.insert(id.into(), (now, to));
+    }
+
+    /// Cards in as many columns as fit, only the rows on screen drawn.
+    fn cells(&mut self, ui: &mut Ui, f: &mut Flow, n: usize, least: f32, tall: impl Fn(f32) -> f32, mut draw: impl FnMut(&mut Screens, &mut Ui, usize, Rect) -> Response) {
+        let gap = 20.0;
+        let columns = ((f.inner() + gap) / (least + gap)).floor().max(2.0) as usize;
+        let w = (f.inner() - gap * (columns - 1) as f32) / columns as f32;
+        let h = tall(w);
+        let step = h + 26.0;
+        let top = f.origin.y + f.y;
+        let rows = n.div_ceil(columns);
+        let from = ((f.screen.top() - top) / step - 1.0).floor().max(0.0) as usize;
+        let to = (((f.screen.bottom() - top) / step + 1.0).ceil().max(0.0) as usize).min(rows);
+        let mut cards = vec![];
+        for row in from..to {
+            for col in 0..columns {
+                let i = row * columns + col;
+                if i >= n {
+                    break;
+                }
+                let r = Rect::from_min_size(pos2(f.origin.x + f.gutter + col as f32 * (w + gap), top + row as f32 * step), vec2(w, h));
+                let resp = draw(self, ui, i, r);
+                cards.push(resp.id);
+                if self.came == Some(resp.id) {
+                    ui.scroll_to_rect(r.expand2(vec2(0.0, 80.0)), None);
+                }
+            }
+        }
+        self.along(ui, &cards);
+        f.y += rows as f32 * step;
+    }
+
+    fn poster_width(&self, f: &Flow) -> f32 {
+        (f.width * 0.112).clamp(132.0, 214.0)
+    }
+
+    /// A title as its poster, with its name under it. A click opens its page.
+    fn poster(&mut self, ui: &mut Ui, r: Rect, t: &Arc<Title>, row: &str) -> Response {
+        let resp = ui.interact(r, ui.scope_id().with(("poster", row, &t.key)), Sense::click());
+        let look = self.work(&t.name);
+        let waiting = matches!(look, Look::Waiting);
+        let work = look.here();
+        let name = work.as_ref().map_or(t.name.title.as_str(), |w| w.title.as_str()).to_string();
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
+        if !ui.is_rect_visible(r) {
+            return resp;
+        }
+        let pic = Rect::from_min_size(r.min, vec2(r.width(), r.width() * 1.5));
+        let up = lift(ui, &resp, self.keys);
+        let big = raised(ui, pic, up);
+        let size = if pic.width() * ui.ctx().pixels_per_point() > 400.0 { "w500" } else { "w342" };
+        let poster = work.as_ref().map_or("", |w| w.poster.as_str());
+        match self.images.web(poster, size) {
+            Some((tex, _)) => parts::cover(ui, big, &tex, theme::ROUND, Color32::WHITE),
+            None if waiting || !poster.is_empty() => hole(ui, big),
+            None => self.plain_cover(ui, big, t),
+        }
+        ring(ui, big, up);
+
+        let (place, finished) = {
+            let d = self.core.store.get();
+            let (_, place) = t.next(&d);
+            (place, t.finished(&d))
+        };
+        let p = ui.painter().clone();
+        if finished {
+            p.circle_filled(big.right_top() + vec2(-18.0, 18.0), 12.0, theme::glass(0.86));
+            p.text(big.right_top() + vec2(-18.0, 18.0), Align2::CENTER_CENTER, icon::CHECK, theme::icons(11.0), theme::ACCENT);
+        }
+        let recent = now() as i64 - t.newest().video.date < 2 * 86_400;
+        let best = if t.items.iter().any(|i| i.name.quality == Some("4K")) { Some("4K") } else { None };
+        if let Some(q) = best {
+            parts::badge(&p, q, theme::strong(11.5), big.left_top() + vec2(8.0, 8.0), false, theme::glass(0.82), theme::TEXT);
+        }
+        if place > 0.0 {
+            parts::progress(&p, Rect::from_min_max(pos2(big.left() + 10.0, big.bottom() - 13.0), pos2(big.right() - 10.0, big.bottom() - 9.0)), place);
+        }
+        let g = words(&p, &name, theme::strong(14.0), theme::TEXT, r.width(), 1);
+        p.galley(pos2(pic.left(), pic.bottom() + 10.0), g, theme::TEXT);
+        let mut facts = vec![];
+        if let Some(y) = work.as_ref().and_then(|w| w.year).or(t.name.year) {
+            facts.push(y.to_string());
+        }
+        if t.show() {
+            let n = t.episodes().len();
+            facts.push(if n == 1 { t.newest().name.code() } else { format!("{n} episodes") });
+        } else if t.items.len() > 1 {
+            facts.push(format!("{} versions", t.items.len()));
+        } else if let Some(q) = t.name.quality.filter(|q| *q != "4K") {
+            facts.push(q.into());
+        }
+        let mut x = pic.left();
+        if recent {
+            p.circle_filled(pos2(x + 3.5, pic.bottom() + 41.0), 3.5, theme::NEW);
+            x += 13.0;
+        }
+        let g = words(&p, &facts.join("  \u{b7}  "), theme::body(12.5), theme::FAINT, r.right() - x, 1);
+        p.galley(pos2(x, pic.bottom() + 31.0), g, theme::FAINT);
+
+        self.title_menu(&resp, t);
+        if resp.clicked() {
+            self.go(Page::Title(t.key.clone()));
+        }
+        resp
+    }
+
+    /// A poster for a title nobody drew one for: its thumbnail out of focus and its name.
+    fn plain_cover(&mut self, ui: &Ui, r: Rect, t: &Title) {
+        let hue = t.key.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32));
+        const INKS: [Color32; 6] = [
+            Color32::from_rgb(38, 56, 78), Color32::from_rgb(70, 46, 78), Color32::from_rgb(34, 70, 64), Color32::from_rgb(86, 54, 38), Color32::from_rgb(58, 52, 92), Color32::from_rgb(80, 42, 54),
+        ];
+        let ink = INKS[(hue % 6) as usize];
+        ui.painter().rect_filled(r, theme::ROUND, ink);
+        let thumb = t.items.iter().map(|i| &i.video.thumb).find(|t| t.file != 0 || !t.mini.is_empty()).cloned();
+        if let Some((tex, _)) = thumb.and_then(|p| self.images.get(&self.core, &p)) {
+            parts::cover(ui, r, &tex, theme::ROUND, Color32::from_gray(120));
+        }
+        let g = words(ui.painter(), &t.name.title, theme::display((r.width() * 0.115).clamp(15.0, 26.0)), theme::TEXT, r.width() - 24.0, 4);
+        ui.painter().galley(pos2(r.left() + 12.0, r.bottom() - 16.0 - g.size().y), g, theme::TEXT);
+    }
+
+    /// A wide card: a picture, and two lines under it. `shade` of them is drawn by the caller.
+    #[allow(clippy::too_many_arguments)]
+    fn wide(&mut self, ui: &mut Ui, r: Rect, id: egui::Id, art: &str, size: &'static str, thumb: &Picture, lines: (&str, &str), place: f32, corner: &str) -> Response {
+        let resp = ui.interact(r, id, Sense::click());
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{} {}", lines.0, lines.1)));
+        if !ui.is_rect_visible(r) {
+            return resp;
+        }
+        let pic = Rect::from_min_size(r.min, vec2(r.width(), r.width() * 9.0 / 16.0));
+        let up = lift(ui, &resp, self.keys);
+        let big = raised(ui, pic, up);
+        ui.painter().rect_filled(big, theme::ROUND, theme::PANEL);
+        if let Some((tex, _)) = self.images.web(art, size) {
+            parts::cover(ui, big, &tex, theme::ROUND, Color32::WHITE);
+        } else if let Some((tex, sharp)) = self.images.get(&self.core, thumb) {
+            parts::cover(ui, big, &tex, theme::ROUND, if sharp { Color32::WHITE } else { Color32::from_gray(165) });
+        } else if art.is_empty() {
+            ui.painter().text(big.center(), Align2::CENTER_CENTER, icon::PLAY, theme::icons(26.0), Color32::from_white_alpha(60));
+        } else {
+            hole(ui, big);
+        }
+        ring(ui, big, up);
+        let p = ui.painter().clone();
+        if up > 0.01 {
+            p.circle_filled(big.center(), 25.0, theme::glass(0.78 * up));
+            p.text(big.center() + vec2(1.5, 0.0), Align2::CENTER_CENTER, icon::PLAY, theme::icons(19.0), theme::TEXT.gamma_multiply(up));
+        }
+        let low = if place > 0.0 { 42.0 } else { 30.0 };
+        if !corner.is_empty() {
+            parts::badge(&p, corner, theme::strong(11.5), big.right_bottom() - vec2(8.0, low), true, theme::glass(0.82), theme::TEXT);
+        }
+        if place > 0.0 {
+            parts::progress(&p, Rect::from_min_max(pos2(big.left() + 10.0, big.bottom() - 13.0), pos2(big.right() - 10.0, big.bottom() - 9.0)), place);
+        }
+        let g = words(&p, lines.0, theme::strong(14.0), theme::TEXT, r.width(), 1);
+        p.galley(pos2(pic.left(), pic.bottom() + 10.0), g, theme::TEXT);
+        let g = words(&p, lines.1, theme::body(12.5), theme::FAINT, r.width(), 1);
+        p.galley(pos2(pic.left(), pic.bottom() + 31.0), g, theme::FAINT);
+        resp
+    }
+
+    /// A video that is no title. A click plays it.
+    fn clip(&mut self, ui: &mut Ui, r: Rect, v: &Arc<Video>, row: &str, queue: &[Arc<Video>]) -> Response {
+        let n = self.names.of(v);
+        let (place, finished, length) = self.watched(v);
+        let mut facts = vec![parts::ago(now() as i64 - v.date)];
+        if v.size > 0 {
+            facts.push(bytes(v.size));
+        }
+        facts.retain(|f| !f.is_empty());
+        let corner = if length > 1.0 { clock(length) } else { String::new() };
+        let id = ui.scope_id().with(("clip", row, v.chat, v.message));
+        let resp = self.wide(ui, r, id, "", "w300", &v.thumb, (&n.title, &facts.join("  \u{b7}  ")), place, &corner);
+        if finished && ui.is_rect_visible(r) {
+            let c = pos2(r.right() - 18.0, r.top() + 18.0);
+            ui.painter().circle_filled(c, 12.0, theme::glass(0.86));
+            ui.painter().text(c, Align2::CENTER_CENTER, icon::CHECK, theme::icons(11.0), theme::ACCENT);
+        }
+        self.video_menu(&resp, v, queue);
+        if resp.clicked() {
+            self.play(v, queue.to_vec());
+        }
+        resp
+    }
+
+    /// How far a video was watched, 0 to 1, whether to its end, and how long it is.
+    fn watched(&self, v: &Video) -> (f32, bool, f64) {
+        let d = self.core.store.get();
+        let w = d.watch.get(&v.key()).filter(|w| w.duration > 0.0);
+        let length = if v.seconds > 0 { v.seconds as f64 } else { w.map_or(0.0, |w| w.duration) };
+        (w.map_or(0.0, |w| (w.position / w.duration) as f32), w.is_some_and(|w| w.finished), length)
+    }
+
+    fn mark(&mut self, v: &Video, seen: bool) {
+        self.core.store.edit(|d| {
+            if seen {
+                d.note_position(v, 1.0, 1.0);
+            } else {
+                d.watch.remove(&v.key());
+            }
+        });
+    }
+
+    fn listed(&self, t: &Title) -> bool {
+        self.core.store.get().list.contains_key(&t.key)
+    }
+
+    fn list_or_not(&mut self, t: &Title) {
+        let on = !self.listed(t);
+        self.core.store.edit(|d| {
+            if on {
+                d.list.insert(t.key.clone(), Listed { video: (*t.newest().video).clone(), added: now() });
+            } else {
+                d.list.remove(&t.key);
+            }
+        });
+        self.say(if on { "Added to My List".into() } else { "Taken off My List".into() });
+    }
+
+    fn save(&mut self, v: &Video) {
+        if self.core.download(v) {
+            let name = self.heading(v).0;
+            self.say(format!("Downloading \"{name}\""));
+        }
+    }
+
+    fn title_menu(&mut self, resp: &Response, t: &Arc<Title>) {
+        resp.context_menu(|ui| {
+            ui.set_min_width(200.0);
+            if ui.button("Play").clicked() {
+                self.play_title(t);
+                ui.close();
+            }
+            if ui.button(if self.listed(t) { "Take off My List" } else { "Add to My List" }).clicked() {
+                self.list_or_not(t);
+                ui.close();
+            }
+            let seen = t.finished(&self.core.store.get());
+            if ui.button(if seen { "Mark as not watched" } else { "Mark as watched" }).clicked() {
+                let all: Vec<Arc<Video>> = if t.show() { t.episodes().values().map(|c| c[0].video.clone()).collect() } else { vec![t.copies()[0].video.clone()] };
+                if seen {
+                    for i in &t.items {
+                        self.mark(&i.video, false);
+                    }
+                } else {
+                    for v in all {
+                        self.mark(&v, true);
+                    }
+                }
+                ui.close();
+            }
+        });
+    }
+
+    fn video_menu(&mut self, resp: &Response, v: &Arc<Video>, queue: &[Arc<Video>]) {
+        resp.context_menu(|ui| {
+            ui.set_min_width(200.0);
+            self.video_menu_lines(ui, v, queue);
+        });
+    }
+
+    fn video_menu_lines(&mut self, ui: &mut Ui, v: &Arc<Video>, queue: &[Arc<Video>]) {
+        let (place, finished, _) = self.watched(v);
+        if ui.button("Play").clicked() {
+            self.play(v, queue.to_vec());
+            ui.close();
+        }
+        if place > 0.0 && ui.button("Start from the beginning").clicked() {
+            self.mark(v, false);
+            self.play(v, queue.to_vec());
+            ui.close();
+        }
+        if ui.button("Download").clicked() {
+            self.save(v);
+            ui.close();
+        }
+        if ui.button(if finished { "Mark as not watched" } else { "Mark as watched" }).clicked() {
+            self.mark(v, !finished);
+            ui.close();
+        }
+        if place > 0.0 && ui.button("Remove from Continue watching").clicked() {
+            self.mark(v, false);
+            ui.close();
+        }
+    }
+
+    /// The round picture of a chat, or its first letter.
+    fn face(&mut self, ui: &Ui, r: Rect, c: &Chat) {
+        if let Some((t, _)) = self.images.get(&self.core, &c.photo) {
+            egui::Image::new(&t).corner_radius(CornerRadius::same((r.width() / 2.0).min(255.0) as u8)).paint_at(ui, r);
+            return;
+        }
+        const INKS: [Color32; 6] = [
+            Color32::from_rgb(58, 92, 128), Color32::from_rgb(112, 76, 120), Color32::from_rgb(52, 110, 98), Color32::from_rgb(132, 86, 62), Color32::from_rgb(92, 84, 140), Color32::from_rgb(120, 70, 84),
+        ];
+        ui.painter().circle_filled(r.center(), r.width() / 2.0, INKS[(c.id.unsigned_abs() % 6) as usize]);
+        let first = c.title.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().to_string()).unwrap_or_default();
+        ui.painter().text(r.center(), Align2::CENTER_CENTER, first, theme::display(r.width() * 0.4), theme::TEXT);
+    }
+}
+
+fn primary(ui: &mut Ui, text: &str, on: bool) -> bool {
+    let ink = if on { theme::INK } else { theme::FAINT };
+    let b = egui::Button::new(RichText::new(text).font(theme::strong(15.0)).color(ink)).fill(if on { Color32::from_gray(240) } else { theme::PANEL }).corner_radius(23.0);
+    let size = vec2(ui.available_width(), 46.0);
+    ui.add_enabled_ui(on, |ui| ui.add_sized(size, b).clicked()).inner
+}
+
+fn qr(ui: &mut Ui, text: &str) {
+    let Ok(code) = qrcode::QrCode::new(text.as_bytes()) else { return };
+    let n = code.width();
+    let (r, _) = ui.allocate_exact_size(vec2(236.0, 236.0), Sense::hover());
+    ui.painter().rect_filled(r, 12.0, Color32::WHITE);
+    let cell = (r.width() - 32.0) / n as f32;
+    for (i, c) in code.to_colors().into_iter().enumerate() {
+        if c == qrcode::Color::Dark {
+            let at = r.min + vec2(16.0 + (i % n) as f32 * cell, 16.0 + (i / n) as f32 * cell);
+            ui.painter().rect_filled(Rect::from_min_size(at, vec2(cell + 0.3, cell + 0.3)), 0.0, Color32::BLACK);
+        }
+    }
+}
+
+/// Shows a folder, or a file in its folder, in Explorer.
+fn reveal(path: &std::path::Path, select: bool) {
+    use std::os::windows::process::CommandExt;
+    let mut c = std::process::Command::new("explorer.exe");
+    if select {
+        c.raw_arg(format!("/select,\"{}\"", path.display()));
+    } else {
+        let _ = std::fs::create_dir_all(path);
+        c.arg(path);
+    }
+    if let Err(e) = c.spawn() {
+        log::warn!("explorer: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn up_and_down_find_the_nearest_row() {
+        let id = |n: u8| egui::Id::unique(n);
+        let at = |n: u8, x: f32, y: f32, w: f32, h: f32| (id(n), Rect::from_min_size(pos2(x, y), vec2(w, h)));
+        // One wide card, a link beside the next heading, and a row of four.
+        let all = [at(1, 0.0, 0.0, 200.0, 100.0), at(2, 120.0, 150.0, 60.0, 20.0), at(3, 0.0, 190.0, 100.0, 150.0), at(4, 110.0, 190.0, 100.0, 150.0), at(5, 900.0, 190.0, 100.0, 150.0)];
+        let more = [&all[..], &[at(6, 900.0, 0.0, 100.0, 100.0)]].concat();
+        assert_eq!(beside(all[4].1, &all, false), Some(id(2)), "nothing is right above, and still it goes up");
+        assert_eq!(beside(all[2].1, &all, false), Some(id(2)));
+        assert_eq!(beside(all[1].1, &all, false), Some(id(1)));
+        assert_eq!(beside(all[4].1, &more, false), Some(id(6)), "the card in line, not the link that is nearer");
+        assert_eq!(beside(all[0].1, &all, true), Some(id(2)));
+        assert_eq!(beside(all[3].1, &all, true), None);
+        assert_eq!(beside(all[0].1, &[], true), None);
+    }
+}
