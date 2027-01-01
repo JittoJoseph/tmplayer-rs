@@ -7,6 +7,16 @@ video stays smooth in fullscreen, on a 4K screen, and while the window moves bet
 It has no server and no catalogue: it signs in to Telegram on your PC and lists the videos in the
 chats you are in. See [tmplayer.org/legal](https://tmplayer.org/legal).
 
+## Get it
+
+[Download the latest version](https://github.com/JittoJoseph/tmplayer-rs/releases/latest) for Windows
+10 or 11, unpack the zip to a folder of your own and open `TMPlayer.exe`. Windows may ask once, since
+the program has no paid certificate.
+
+From then on it updates itself: it asks GitHub for a newer version at the start and every six hours,
+downloads it in the background, and puts it in place the next time it starts. The Update button at
+the top does that at once. Updates are signed, and one that does not start is taken back.
+
 ## What it does
 
 - Opens like a TV app: a large banner, rows of posters, and a page for every title with its
@@ -67,6 +77,20 @@ cargo test
 To work on it: `--offline` shows the list of the last run without going to Telegram, `--home <folder>`
 keeps settings and history elsewhere, and `--aside` opens the window out of sight without taking
 the focus, for a script to drive. With `TMPLAYER_LOG=debug` set, the log says more about streaming.
+
+`--updates <folder>` takes releases from a folder, as `package.ps1 -Release` makes one in `.\dist\release`.
+
+### A new version
+
+```powershell
+.\scripts\release.ps1 0.5.1
+```
+
+That tests, commits and tags it. GitHub builds the tag and publishes the release, with the API pair
+and the signing key from the repository's secrets `TG_API_ID`, `TG_API_HASH` and `UPDATE_KEY`. The
+signing key is also in `release.key`, which git ignores. Keep a copy of it: without it no installed
+app takes an update again. A fork makes its own with
+`cargo run --release --example sign -- new release.key` and puts what that prints in `assets/update.pub`.
 
 How it is put together, and why: [docs/architecture.md](docs/architecture.md).
 

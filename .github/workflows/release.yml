@@ -1,0 +1,87 @@
+# A tag vX.Y.Z builds that version, tests it, signs its list of files and publishes it. Apps that
+# are installed find it by themselves. scripts/release.ps1 makes the tag.
+name: Release
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: read
+
+concurrency: release
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      # For the statement that these files came out of this workflow.
+      id-token: write
+      attestations: write
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: The tag and the version agree
+        run: |
+          $version = [regex]::Match((Get-Content Cargo.toml -Raw), '(?m)^version = "(.+?)"').Groups[1].Value
+          if ("v$version" -ne $env:GITHUB_REF_NAME) { throw "The tag is $env:GITHUB_REF_NAME and Cargo.toml says $version" }
+          "VERSION=$version" >> $env:GITHUB_ENV
+
+      - name: Tools
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          ./scripts/fetch-natives.ps1
+
+      - name: Test
+        run: cargo test --release --locked
+
+      # The key pair becomes part of the program, as in every Telegram app.
+      - name: Build
+        env:
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+        run: |
+          if (-not $env:TG_API_ID -or -not $env:TG_API_HASH) { throw 'The secrets TG_API_ID and TG_API_HASH are not set: nobody could sign in' }
+          ./scripts/package.ps1
+
+      - name: Sign
+        env:
+          UPDATE_KEY: ${{ secrets.UPDATE_KEY }}
+        run: |
+          if (-not $env:UPDATE_KEY) { throw 'The secret UPDATE_KEY is not set: no installed app would take this version' }
+          ./scripts/package.ps1 -Release
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/release/TMPlayer.exe
+            dist/release/*.zip
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $before = git describe --tags --abbrev=0 "$env:GITHUB_REF_NAME^" 2>$null
+          $changes = if ($before) { git log --reverse --no-merges --format='- %s' "$before..$env:GITHUB_REF_NAME" } else { '- The first release' }
+          @"
+          For Windows 10 and 11, 64-bit. Download **TMPlayer-$env:VERSION-windows-x64.zip**, unpack it to a folder of your own and open TMPlayer.exe. Windows may ask once, since the program has no paid certificate. From then on it updates itself.
+
+          TMPlayer.exe and update.json are for apps that are installed already.
+
+          ### Changes
+          $($changes -join "`n")
+
+          Free software under the GPL 3. The source is at this tag; libmpv, FFmpeg and TDLib come from the places named in scripts/fetch-natives.ps1.
+          "@ | Set-Content notes.md
+          $files = (Get-ChildItem dist/release -File).FullName
+          gh release create $env:GITHUB_REF_NAME $files --verify-tag --title "TMPlayer $env:VERSION" --notes-file notes.md
+          if ($LASTEXITCODE) { throw 'the release could not be published' }
