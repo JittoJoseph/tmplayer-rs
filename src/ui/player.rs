@@ -34,10 +34,11 @@ const SPEEDS: &[f64] = &[0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
 
 #[derive(Clone, Copy, PartialEq)]
 enum Menu {
-    Audio,
-    Subtitles,
+    /// Sound tracks and subtitles, side by side.
+    Tracks,
+    /// Subtitles from OpenSubtitles.
+    Online,
     More,
-    Speed,
     Cast,
     /// Drawn by the screens, which know the series.
     Episodes,
@@ -330,9 +331,9 @@ impl Player {
         });
     }
 
-    /// The button the episodes opened from, while they are open.
-    pub fn episodes(&self) -> Option<Rect> {
-        self.menu.filter(|(m, _)| *m == Menu::Episodes).map(|(_, by)| by)
+    /// Whether the episodes are open.
+    pub fn episodes(&self) -> bool {
+        self.menu.is_some_and(|(m, _)| m == Menu::Episodes)
     }
 
     pub fn coming_up(&self) -> Option<Arc<Video>> {
@@ -427,10 +428,10 @@ impl Player {
         });
         for (key, with) in pressed {
             match key {
-                Key::E if self.episodes().is_some() => self.menu = None,
+                Key::E if self.episodes() => self.menu = None,
                 Key::E => self.call = self.series,
                 // These go about in the episodes while they are open.
-                Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown | Key::Home if self.episodes().is_some() => {}
+                Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown | Key::Home if self.episodes() => {}
                 Key::Space | Key::K => mpv.command(&["cycle", "pause"]),
                 Key::ArrowLeft => self.seek_by(mpv, s, if with.shift { -60.0 } else { -10.0 }),
                 Key::ArrowRight => self.seek_by(mpv, s, if with.shift { 60.0 } else { 10.0 }),
@@ -700,10 +701,10 @@ impl Player {
             ask = Some(Ask::ToggleFullscreen);
         }
         let sounds = s.tracks.iter().filter(|t| t.kind == "audio").count();
-        for (menu, i, tip) in [(Menu::More, icon::MORE, "More"), (Menu::Subtitles, icon::CAPTIONS, "Subtitles (S)"), (Menu::Audio, icon::AUDIO, "Sound track (A)"), (Menu::Episodes, icon::EPISODES, "Episodes (E)")] {
-            // A file of one's own without subtitles has nothing to choose here.
-            let none = self.video.message == 0 && !s.tracks.iter().any(|t| t.kind == "sub");
-            if menu == Menu::Audio && sounds < 2 || menu == Menu::Subtitles && none || menu == Menu::Episodes && !self.series {
+        for (menu, i, tip) in [(Menu::More, icon::MORE, "More"), (Menu::Tracks, icon::CAPTIONS, "Audio and subtitles (A, S)"), (Menu::Episodes, icon::EPISODES, "Episodes (E)")] {
+            // A file of one's own may have nothing to choose here.
+            let none = self.video.message == 0 && sounds < 2 && !s.tracks.iter().any(|t| t.kind == "sub");
+            if menu == Menu::Tracks && none || menu == Menu::Episodes && !self.series {
                 continue;
             }
             x -= 48.0;
@@ -828,26 +829,120 @@ impl Player {
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// Where the corner of everything that opens is: over the end of the seek bar.
+    pub fn corner(full: Rect) -> egui::Pos2 {
+        full.right_bottom() - vec2((full.width() * 0.03).clamp(20.0, 56.0), 112.0)
+    }
+
     fn menu(&mut self, ui: &mut Ui, core: &Arc<Core>, mpv: &Mpv, s: &State, menu: Menu, by: Rect, full: Rect) {
-        let at = pos2((by.center().x + 150.0).min(full.right() - 16.0), by.top() - 64.0);
         let mut close = false;
         let mut to = None;
         let mut chosen = None;
+        let audio: Vec<&Track> = s.tracks.iter().filter(|t| t.kind == "audio").collect();
+        let subs: Vec<&Track> = s.tracks.iter().filter(|t| t.kind == "sub").collect();
+        let online = self.video.message != 0 && !subtitles_key(&core.store.get().settings).is_empty();
+        // A single sound track is no choice.
+        let sides = (audio.len() > 1, self.video.message != 0 || !subs.is_empty());
+        let (heard, read) = (called(&audio), called(&subs));
+        // As wide as their longest name asks for.
+        let room = |names: &[String]| {
+            let p = ui.painter();
+            let most = names.iter().map(|n| p.layout_no_wrap(n.clone(), theme::strong(14.5), theme::TEXT).size().x).fold(0.0, f32::max);
+            (most + 54.0).clamp(170.0, 280.0)
+        };
+        let halves = (room(&heard), room(&read));
+        let wide = match menu {
+            Menu::Tracks if sides.0 && sides.1 => halves.0 + halves.1,
+            Menu::Tracks => 260.0,
+            Menu::Online => 380.0,
+            _ => 320.0,
+        };
+        let (t, _) = parts::arrive(ui, ui.scope_id().with(("arrive", menu as u8)));
+        let at = Player::corner(full) + vec2(0.0, 8.0 * (1.0 - t));
+        let tall = (full.height() - 250.0).clamp(120.0, 460.0);
         egui::Area::new(ui.scope_id().with(("menu", menu as u8))).order(egui::Order::Foreground).pivot(Align2::RIGHT_BOTTOM).fixed_pos(at).show(ui.ctx(), |ui| {
-            ui.set_opacity(parts::arrive(ui, ui.scope_id().with("arrive")).0);
+            ui.set_opacity(t);
             parts::surface().show(ui, |ui| {
-                ui.set_width(310.0);
-                ui.spacing_mut().item_spacing.y = 0.0;
-                let tracks = |kind: &'static str| s.tracks.iter().filter(move |t| t.kind == kind && !t.albumart);
-                let tall = (full.height() - 240.0).max(120.0);
-                // Without the least height it would keep the size of what it showed before.
-                egui::ScrollArea::vertical().max_height(tall).min_scrolled_height(tall).show(ui, |ui| match menu {
-                    Menu::More => {
-                        let speed = format!("{}x", s.speed);
-                        if action(ui, icon::SPEED, "Speed", &speed) {
-                            to = Some(Menu::Speed);
+                ui.set_width(wide);
+                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                match menu {
+                    Menu::Tracks => {
+                        let rows = if sides.0 { audio.len() } else { 0 }.max(if sides.1 { subs.len() + 1 } else { 0 });
+                        let high = (rows as f32 * parts::ITEM).min(tall - parts::ITEM);
+                        let (left, right) = if sides.0 && sides.1 { halves } else { (wide, wide) };
+                        ui.horizontal_top(|ui| {
+                            if sides.0 {
+                                column(ui, "Audio", left, high, |ui| {
+                                    for (t, name) in audio.iter().zip(&heard) {
+                                        if option(ui, name, "", t.selected) {
+                                            mpv.set("aid", &t.id.to_string());
+                                        }
+                                    }
+                                });
+                            }
+                            if sides.1 {
+                                column(ui, "Subtitles", right, high, |ui| {
+                                    if option(ui, "Off", "", !subs.iter().any(|t| t.selected)) {
+                                        mpv.set("sid", "no");
+                                    }
+                                    for (t, name) in subs.iter().zip(&read) {
+                                        if option(ui, name, "", t.selected) {
+                                            mpv.set("sid", &t.id.to_string());
+                                        }
+                                    }
+                                });
+                            }
+                        });
+                        if online {
+                            parts::rule(ui);
+                            if action(ui, icon::SEARCH, "Find subtitles online", "") {
+                                to = Some(Menu::Online);
+                                if matches!(*self.online.lock(), Search::Idle | Search::Failed(_)) {
+                                    self.find_subtitles(ui, core);
+                                }
+                            }
                         }
-                        if action(ui, icon::FIT, if self.filled { "Show the whole picture" } else { "Fill the screen" }, "Z") {
+                    }
+                    Menu::Online => {
+                        if parts::head(ui, "Subtitles online") {
+                            to = Some(Menu::Tracks);
+                        }
+                        let now = self.online.lock().clone();
+                        match now {
+                            Search::Idle | Search::Going => soft(ui, "Looking at OpenSubtitles"),
+                            Search::Failed(e) => {
+                                soft(ui, &e);
+                                if action(ui, icon::REFRESH, "Try again", "") {
+                                    self.find_subtitles(ui, core);
+                                }
+                            }
+                            Search::Found(f) if f.is_empty() => soft(ui, "OpenSubtitles has none for this video in your languages."),
+                            Search::Found(f) => {
+                                let high = (f.len() as f32 * parts::ITEM).min(tall - 50.0);
+                                egui::ScrollArea::vertical().id_salt("online").max_height(high).min_scrolled_height(high).show(ui, |ui| for f in &f {
+                                    let language = format!("{}{}", language(&f.language), if f.impaired { " (SDH)" } else { "" });
+                                    if action(ui, "", &f.release, &language) {
+                                        self.fetch_subtitles(ui, core, f);
+                                        close = true;
+                                    }
+                                });
+                            }
+                        }
+                    }
+                    Menu::More => {
+                        parts::title(ui, "Speed");
+                        let names: Vec<String> = SPEEDS.iter().map(f64::to_string).collect();
+                        if let Some(i) = parts::steps(ui, &names, SPEEDS.iter().position(|v| (s.speed - v).abs() < 0.01)) {
+                            mpv.set("speed", &SPEEDS[i].to_string());
+                        }
+                        parts::rule(ui);
+                        if subs.iter().any(|t| t.selected) {
+                            let way = parts::nudge(ui, "Subtitle timing", &if s.sub_delay.abs() < 0.05 { "0.0 s".into() } else { format!("{:+.1} s", s.sub_delay) });
+                            if way != 0.0 {
+                                mpv.set("sub-delay", &format!("{:.1}", s.sub_delay + way * 0.1));
+                            }
+                        }
+                        if action(ui, icon::FIT, if self.filled { "Show the whole picture" } else { "Fill the screen" }, "") {
                             self.fill(mpv);
                             close = true;
                         }
@@ -866,87 +961,6 @@ impl Player {
                             }
                         }
                     }
-                    Menu::Speed => {
-                        if parts::head(ui, "Speed") {
-                            to = Some(Menu::More);
-                        }
-                        for v in SPEEDS {
-                            if option(ui, &format!("{v}x"), "", (s.speed - v).abs() < 0.01) {
-                                mpv.set("speed", &v.to_string());
-                                close = true;
-                            }
-                        }
-                    }
-                    Menu::Audio => {
-                        for t in tracks("audio") {
-                            if option(ui, &name(t), "", t.selected) {
-                                mpv.set("aid", &t.id.to_string());
-                                close = true;
-                            }
-                        }
-                    }
-                    Menu::Subtitles => {
-                        if option(ui, "Off", "", !tracks("sub").any(|t| t.selected)) {
-                            mpv.set("sid", "no");
-                            close = true;
-                        }
-                        // The rest stays in view under a long list.
-                        let most = (tall - 190.0).max(104.0);
-                        egui::ScrollArea::vertical().id_salt("tracks").max_height(most).min_scrolled_height(most).show(ui, |ui| {
-                            for t in tracks("sub") {
-                                if option(ui, &name(t), "", t.selected) {
-                                    mpv.set("sid", &t.id.to_string());
-                                    close = true;
-                                }
-                            }
-                        });
-                        if tracks("sub").any(|t| t.selected) {
-                            ui.add_space(4.0);
-                            ui.horizontal(|ui| {
-                                ui.add_space(8.0);
-                                ui.label(egui::RichText::new(format!("Delay {:+.1} s", s.sub_delay)).color(theme::SOFT));
-                                for (t, by) in [("-0.1", -0.1), ("+0.1", 0.1)] {
-                                    if ui.small_button(t).clicked() {
-                                        mpv.set("sub-delay", &format!("{:.1}", s.sub_delay + by));
-                                    }
-                                }
-                            });
-                        }
-                        if self.video.message != 0 {
-                            parts::rule(ui);
-                        }
-                        let now = self.online.lock().clone();
-                        if self.video.message == 0 {
-                        } else if subtitles_key(&core.store.get().settings).is_empty() {
-                            soft(ui, "To look for subtitles online, add a free OpenSubtitles key in Settings.");
-                        } else if matches!(*self.fetched.lock(), Search::Going) {
-                            soft(ui, "Downloading");
-                        } else {
-                            match now {
-                                Search::Idle => {
-                                    if action(ui, icon::SEARCH, "Find subtitles online", "") {
-                                        self.find_subtitles(ui, core);
-                                    }
-                                }
-                                Search::Going => soft(ui, "Looking at OpenSubtitles"),
-                                Search::Failed(e) => {
-                                    soft(ui, &e);
-                                    if action(ui, icon::REFRESH, "Try again", "") {
-                                        self.find_subtitles(ui, core);
-                                    }
-                                }
-                                Search::Found(f) if f.is_empty() => soft(ui, "OpenSubtitles has none for this video in your languages."),
-                                Search::Found(f) => {
-                                    egui::ScrollArea::vertical().id_salt("online").max_height(136.0).min_scrolled_height(136.0).show(ui, |ui| for f in &f {
-                                        let text = format!("{}{}  {}", f.language.to_uppercase(), if f.impaired { " (SDH)" } else { "" }, f.release);
-                                        if action(ui, "", &text, "") {
-                                            self.fetch_subtitles(ui, core, f);
-                                        }
-                                    });
-                                }
-                            }
-                        }
-                    }
                     Menu::Cast => {
                         if parts::head(ui, "Play on a television") {
                             to = Some(Menu::More);
@@ -954,11 +968,12 @@ impl Player {
                         let now = self.devices.lock().clone();
                         match now {
                             Search::Found(d) if !d.is_empty() => {
-                                for d in d {
+                                let high = (d.len() as f32 * parts::ITEM).min(tall - 50.0);
+                                egui::ScrollArea::vertical().id_salt("devices").max_height(high).min_scrolled_height(high).show(ui, |ui| for d in d {
                                     if action(ui, icon::CAST, &d.name, "") {
                                         chosen = Some(d);
                                     }
-                                }
+                                });
                             }
                             Search::Found(_) | Search::Failed(_) => {
                                 soft(ui, "No television answered. It must be on, and on the same network as this PC.");
@@ -966,14 +981,11 @@ impl Player {
                                     look(ui, &self.devices, || Ok(cast::find()));
                                 }
                             }
-                            _ => {
-                                soft(ui, "Looking for televisions in your network");
-                            }
+                            _ => soft(ui, "Looking for televisions in your network"),
                         }
-                        ui.add_space(4.0);
                     }
                     Menu::Episodes => {}
-                });
+                }
             });
         });
         if let Some(d) = chosen {
@@ -1031,26 +1043,55 @@ fn step(now: f64, by: isize) -> f64 {
     SPEEDS[at.saturating_add_signed(by).min(SPEEDS.len() - 1)]
 }
 
-/// What a track is called: its language in words, and what else its maker said of it.
-fn name(t: &Track) -> String {
+/// A list with its name over it, next to another.
+fn column(ui: &mut Ui, name: &str, wide: f32, high: f32, add: impl FnOnce(&mut Ui)) {
+    ui.vertical(|ui| {
+        ui.set_width(wide);
+        parts::title(ui, name);
+        egui::ScrollArea::vertical().id_salt(name).max_height(high).min_scrolled_height(high).show(ui, add);
+    });
+}
+
+/// What tracks are called: the language alone, with more of what is known only where two would
+/// otherwise read the same.
+fn called(tracks: &[&Track]) -> Vec<String> {
+    let mut names: Vec<String> = tracks.iter().map(|t| name(t, 0)).collect();
+    for much in 1..=3 {
+        let twice: Vec<bool> = names.iter().map(|n| names.iter().filter(|m| *m == n).count() > 1).collect();
+        for (i, _) in twice.iter().enumerate().filter(|(_, t)| **t) {
+            names[i] = name(tracks[i], much);
+        }
+    }
+    names
+}
+
+fn name(t: &Track, much: usize) -> String {
     let said = t.title.as_deref().unwrap_or("").trim();
     let language = t.lang.as_deref().filter(|l| !l.is_empty() && *l != "und").map(language);
+    let other = !said.is_empty() && language.as_ref().is_none_or(|l| !said.eq_ignore_ascii_case(l));
+    let low = said.to_lowercase();
+    let has = |w: &str| low.split(|c: char| !c.is_alphanumeric()).any(|x| x == w);
     let mut parts: Vec<String> = vec![];
-    if let Some(l) = &language {
-        parts.push(l.clone());
+    match &language {
+        Some(l) => {
+            let kind = [("commentary", "commentary"), ("sdh", "SDH"), ("cc", "SDH"), ("forced", "forced"), ("songs", "songs")];
+            let kind = kind.iter().find(|(w, _)| has(w)).filter(|_| much == 0);
+            parts.push(kind.map_or(l.clone(), |(_, k)| format!("{l} ({k})")));
+            if other && much > 0 {
+                parts.push(said.into());
+            }
+        }
+        None if other => parts.push(said.into()),
+        None => parts.push(format!("Track {}", t.id)),
     }
-    if !said.is_empty() && language.as_ref().is_none_or(|l| !said.eq_ignore_ascii_case(l)) {
-        parts.push(said.into());
-    }
-    if parts.is_empty() {
-        parts.push(format!("Track {}", t.id));
-    }
-    if t.kind == "audio" {
-        parts.extend(t.codec.as_ref().map(|c| c.to_uppercase()));
+    if t.kind == "audio" && much > 1 {
         match t.demux_channel_count {
             Some(6) => parts.push("5.1".into()),
             Some(8) => parts.push("7.1".into()),
             _ => {}
+        }
+        if much > 2 {
+            parts.extend(t.codec.as_ref().map(|c| c.to_uppercase()));
         }
     }
     parts.join(" \u{b7} ")
@@ -1111,6 +1152,26 @@ mod tests {
     }
 
     #[test]
+    fn tracks_say_no_more_than_it_takes_to_tell_them_apart() {
+        let track = |id, kind: &str, lang: &str, title: &str, codec: &str, channels| Track {
+            id,
+            kind: kind.into(),
+            lang: Some(lang.into()),
+            title: Some(title.into()),
+            codec: Some(codec.into()),
+            demux_channel_count: Some(channels),
+            ..Default::default()
+        };
+        let names = |all: &[Track]| called(&all.iter().collect::<Vec<_>>());
+        assert_eq!(names(&[track(1, "audio", "eng", "@somebody AAC 192k", "aac", 2), track(2, "audio", "hin", "", "eac3", 6)]), ["English", "Hindi"]);
+        assert_eq!(names(&[track(1, "audio", "eng", "", "aac", 2), track(2, "audio", "eng", "", "eac3", 6)]), ["English", "English \u{b7} 5.1"]);
+        assert_eq!(names(&[track(1, "audio", "eng", "", "aac", 2), track(2, "audio", "eng", "", "opus", 2)]), ["English \u{b7} AAC", "English \u{b7} OPUS"]);
+        assert_eq!(names(&[track(1, "sub", "eng", "", "", 0), track(2, "sub", "eng", "SDH", "", 0), track(3, "sub", "und", "", "", 0)]), ["English", "English (SDH)", "Track 3"]);
+        assert_eq!(names(&[track(7, "sub", "", "\u{0}\u{fffd}", "", 0), track(8, "sub", "zz-?", "forcedly", "", 0)]).len(), 2);
+        assert!(names(&[]).is_empty());
+    }
+
+    #[test]
     fn an_intro_can_be_skipped_and_little_else() {
         use crate::mpv::Chapter;
         let chapter = |time: f64, t: &str| Chapter { time, title: Some(t.into()), ..Default::default() };
@@ -1132,10 +1193,10 @@ mod tests {
 
     #[test]
     fn a_track_always_has_a_name() {
-        assert_eq!(name(&Track { id: 2, ..Default::default() }), "Track 2");
+        assert_eq!(name(&Track { id: 2, ..Default::default() }, 0), "Track 2");
         let t = Track { kind: "audio".into(), lang: Some("eng".into()), codec: Some("eac3".into()), demux_channel_count: Some(6), ..Default::default() };
-        assert_eq!(name(&t), "English \u{b7} EAC3 \u{b7} 5.1");
-        let sub = |lang: &str, title: &str| name(&Track { kind: "sub".into(), lang: Some(lang.into()), title: Some(title.into()), ..Default::default() });
+        assert_eq!(name(&t, 3), "English \u{b7} 5.1 \u{b7} EAC3");
+        let sub = |lang: &str, title: &str| name(&Track { kind: "sub".into(), lang: Some(lang.into()), title: Some(title.into()), ..Default::default() }, 1);
         assert_eq!([sub("en", "SDH"), sub("en", "english"), sub("pt-BR", "")], ["English \u{b7} SDH", "English", "Portuguese (BR)"]);
         assert_eq!([sub("und", "Signs"), sub("xx", "")], ["Signs", "xx"]);
     }

@@ -43,7 +43,6 @@ pub mod icon {
     pub const CLOSE: &str = "\u{E711}";
     pub const REFRESH: &str = "\u{E72C}";
     pub const FOLDER: &str = "\u{E8B7}";
-    pub const AUDIO: &str = "\u{E8D6}";
     pub const ADD: &str = "\u{E710}";
     pub const INFO: &str = "\u{E946}";
     pub const BROWSE: &str = "\u{F0E2}";
@@ -55,7 +54,6 @@ pub mod icon {
     pub const DOWN: &str = "\u{E70D}";
     pub const MORE: &str = "\u{E712}";
     pub const SEEN: &str = "\u{E7B3}";
-    pub const SPEED: &str = "\u{EC4A}";
     pub const FIT: &str = "\u{E9A6}";
     pub const CAST: &str = "\u{E7F4}";
     pub const MINIMISE: &str = "\u{E921}";

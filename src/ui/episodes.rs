@@ -1,17 +1,15 @@
 //! The episodes of the series that plays, opened over the video: a season at a time, each with its
-//! picture, how much of it is left, and what it is about once it is pointed at.
+//! picture, its name and how much of it is left.
 
 use super::*;
 
-const ROW: f32 = 97.0;
-const PICTURE: Vec2 = vec2(144.0, 81.0);
+const ROW: f32 = 84.0;
+const PICTURE: Vec2 = vec2(121.0, 68.0);
 
 /// What is looked at while it is open.
 #[derive(Default)]
 pub(super) struct Guide {
     season: u32,
-    /// Its seasons are shown to choose from.
-    seasons: bool,
     /// The line the keys are at.
     at: usize,
 }
@@ -20,7 +18,9 @@ impl Screens {
     /// Draws it when the player has it open. Returns the episode to play instead, and what plays
     /// after what from there.
     pub(super) fn guide(&mut self, ui: &mut Ui, p: &mut Player) -> Option<(Arc<Video>, Vec<Arc<Video>>)> {
-        let by = p.episodes()?;
+        if !p.episodes() {
+            return None;
+        }
         let playing = Arc::new(p.video.clone());
         let now = self.names.of(&playing);
         let (season, number) = (now.season.unwrap_or(1), now.episode.unwrap_or(0));
@@ -34,29 +34,27 @@ impl Screens {
         // Where to scroll to: a line, and whether it goes to the middle.
         let mut go = None;
         if first {
-            self.guide = Guide { season, seasons: false, at: place(season).unwrap_or(0) };
+            self.guide = Guide { season, at: place(season).unwrap_or(0) };
             go = Some(true);
         }
         let count = all.keys().filter(|k| k.0 == self.guide.season).count();
         let mut picked = None;
-        if !self.guide.seasons {
-            let (up, down, left, right, enter) = ui.input(|i| {
-                let k = |key| i.key_pressed(key);
-                (k(Key::ArrowUp), k(Key::ArrowDown), k(Key::ArrowLeft), k(Key::ArrowRight), k(Key::Enter))
-            });
-            if up || down {
-                self.guide.at = if up { self.guide.at.saturating_sub(1) } else { (self.guide.at + 1).min(count.saturating_sub(1)) };
-                go = Some(false);
-            }
-            let here = seasons.iter().position(|s| *s == self.guide.season).unwrap_or(0);
-            let to = if left { here.checked_sub(1) } else if right { Some(here + 1) } else { None };
-            if let Some(s) = to.and_then(|i| seasons.get(i)) {
-                self.turn(*s, place(*s));
-                go = Some(true);
-            }
-            if enter {
-                picked = Some(self.guide.at);
-            }
+        let (up, down, left, right, enter) = ui.input(|i| {
+            let k = |key| i.key_pressed(key);
+            (k(Key::ArrowUp), k(Key::ArrowDown), k(Key::ArrowLeft), k(Key::ArrowRight), k(Key::Enter))
+        });
+        if up || down {
+            self.guide.at = if up { self.guide.at.saturating_sub(1) } else { (self.guide.at + 1).min(count.saturating_sub(1)) };
+            go = Some(false);
+        }
+        let here = seasons.iter().position(|s| *s == self.guide.season).unwrap_or(0);
+        let to = if left { here.checked_sub(1) } else if right { Some(here + 1) } else { None };
+        if let Some(s) = to.and_then(|i| seasons.get(i)) {
+            self.turn(*s, place(*s));
+            go = Some(true);
+        }
+        if enter {
+            picked = Some(self.guide.at);
         }
 
         let work = self.work(&t.name).here();
@@ -66,8 +64,8 @@ impl Screens {
         let list: Vec<(u32, Item, f32, bool, f64)> = all.iter().filter(|(k, _)| k.0 == self.guide.season).map(|(k, copies)| self.copy_for(k.1, copies, &queue)).collect();
 
         let full = ui.max_rect();
-        let at = pos2((by.center().x + 150.0).min(full.right() - 16.0), by.top() - 64.0);
-        let wide = 480.0_f32.min(full.width() - 48.0);
+        let at = Player::corner(full) + vec2(0.0, 8.0 * (1.0 - t_in));
+        let wide = 420.0_f32.min(full.width() - 48.0);
         let tall = (full.height() * 0.58).min(full.height() - 300.0).max(ROW * 1.5);
         let mut clicked = None;
         egui::Area::new(egui::Id::unique("guide area")).order(egui::Order::Foreground).pivot(Align2::RIGHT_BOTTOM).fixed_pos(at).show(ui.ctx(), |ui| {
@@ -75,45 +73,29 @@ impl Screens {
             parts::surface().show(ui, |ui| {
                 ui.set_width(wide);
                 ui.spacing_mut().item_spacing.y = 0.0;
-                // The seasons come up where the episodes were, under the pointer.
-                let rows = tall.min(ROW * list.len() as f32);
-                if self.guide.seasons {
-                    ui.set_min_height(50.0 + rows);
-                    if parts::head(ui, "Seasons") {
-                        self.guide.seasons = false;
-                    }
-                    let tall = (tall - 3.0).min(parts::ITEM * seasons.len() as f32);
-                    egui::ScrollArea::vertical().id_salt("seasons").max_height(tall).min_scrolled_height(tall).show(ui, |ui| {
-                        for s in &seasons {
-                            let n = all.keys().filter(|k| k.0 == *s).count();
-                            if parts::option(ui, &season_name(*s), &episodes_in(n), *s == self.guide.season) {
-                                self.turn(*s, place(*s));
-                            }
-                        }
-                    });
-                    return;
-                }
                 let (head, _) = ui.allocate_exact_size(vec2(wide, 50.0), Sense::hover());
                 if seasons.len() > 1 {
-                    if parts::selector(ui, "guide season", head.min + vec2(2.0, 4.0), &season_name(self.guide.season), 17.0, true).clicked() {
-                        self.guide.seasons = true;
+                    let names: Vec<String> = seasons.iter().map(|s| season_name(*s)).collect();
+                    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+                    let here = seasons.iter().position(|s| *s == self.guide.season).unwrap_or(0);
+                    let r = parts::selector(ui, "guide season", head.min + vec2(2.0, 4.0), names[here], 17.0, true);
+                    if let Some(i) = parts::choose(ui, &r, &names, here, 8, 180.0) {
+                        self.turn(seasons[i], place(seasons[i]));
                     }
                 } else {
                     ui.painter().text(pos2(head.left() + 14.0, head.top() + 23.0), Align2::LEFT_CENTER, "Episodes", theme::strong(17.0), theme::TEXT);
                 }
-                let end = pos2(head.right() - 14.0, head.top() + 23.0);
                 if loading {
-                    egui::Spinner::new().size(16.0).color(theme::FAINT).paint_at(ui, Rect::from_center_size(end - vec2(8.0, 0.0), vec2(16.0, 16.0)));
-                } else {
-                    ui.painter().text(end, Align2::RIGHT_CENTER, episodes_in(list.len()), theme::body(13.0), theme::FAINT);
+                    let at = pos2(head.right() - 22.0, head.top() + 23.0);
+                    egui::Spinner::new().size(16.0).color(theme::FAINT).paint_at(ui, Rect::from_center_size(at, vec2(16.0, 16.0)));
                 }
-                let tall = rows;
+                let tall = tall.min(ROW * list.len() as f32);
                 let mut area = egui::ScrollArea::vertical().id_salt(("guide", self.guide.season)).max_height(tall).min_scrolled_height(tall);
                 if go == Some(true) {
                     let line = self.guide.at as f32 * ROW;
                     area = area.vertical_scroll_offset((line - (tall - ROW) / 2.0).clamp(0.0, (ROW * list.len() as f32 - tall).max(0.0)));
                 }
-                area.show(ui, |ui| {
+                let shown = area.show(ui, |ui| {
                     for (i, (n, item, part, seen, length)) in list.iter().enumerate() {
                         let (r, resp) = ui.allocate_exact_size(vec2(wide, ROW), Sense::click());
                         if go == Some(false) && i == self.guide.at {
@@ -128,6 +110,14 @@ impl Screens {
                         }
                     }
                 });
+                // The list goes on past a soft edge.
+                let (r, off) = (shown.inner_rect, shown.state.clamped_offset().y);
+                if off > 1.0 {
+                    parts::fade(ui.painter(), Rect::from_min_size(r.min, vec2(r.width(), 22.0)), theme::SURFACE, Align2::CENTER_TOP);
+                }
+                if off < shown.content_size.y - r.height() - 1.0 {
+                    parts::fade(ui.painter(), Rect::from_min_max(r.left_bottom() - vec2(0.0, 22.0), r.max), theme::SURFACE, Align2::CENTER_BOTTOM);
+                }
             });
         });
         let (number_to, item, ..) = list.get(clicked.or(picked)?)?;
@@ -137,7 +127,7 @@ impl Screens {
     }
 
     fn turn(&mut self, season: u32, place: Option<usize>) {
-        self.guide = Guide { season, seasons: false, at: place.unwrap_or(0) };
+        self.guide = Guide { season, at: place.unwrap_or(0) };
     }
 
     /// The copy of an episode to play: the one that was begun, or the one most like what plays now.
@@ -166,10 +156,10 @@ impl Screens {
         }
         let p = ui.painter().clone();
         if l.lit || l.on {
-            p.rect_filled(r.shrink2(vec2(0.0, 1.0)), 12.0, Color32::from_white_alpha(if l.lit { 26 } else { 12 }));
+            p.rect_filled(r.shrink2(vec2(0.0, 1.0)), 10.0, Color32::from_white_alpha(if l.lit { 22 } else { 12 }));
         }
         let pic = Rect::from_min_size(r.min + vec2(8.0, 8.0), PICTURE);
-        let round = CornerRadius::same(8);
+        let round = CornerRadius::same(7);
         p.rect_filled(pic, round, theme::PANEL);
         let size = if PICTURE.x * ui.ctx().pixels_per_point() > 300.0 { "w780" } else { "w300" };
         self.still(ui, pic, l.about.map_or("", |e| e.still.as_str()), size, &l.item.video.thumb, round);
@@ -188,22 +178,13 @@ impl Screens {
 
         let (x, room) = (pic.right() + 14.0, r.right() - 12.0 - pic.right() - 14.0);
         let ink = if l.seen && !l.on && !l.lit { theme::SOFT } else { theme::TEXT };
-        let first = words(&p, &title, theme::strong(14.5), ink, room, 1);
+        let first = words(&p, &title, theme::strong(14.5), ink, room, 2);
         let (second, tint) = if l.on { ("Playing now".to_string(), theme::ACCENT) } else { (left(l.about.map_or(0, |e| e.minutes), l.length, l.part, l.seen), theme::FAINT) };
-        let second = words(&p, &second, theme::body(12.5), tint, room, 1);
-        // What happens in one not seen yet is only told when asked for.
-        let more = l.about.map(|e| e.overview.as_str()).filter(|o| !o.is_empty() && (l.lit || l.on));
-        let more = more.map(|o| words(&p, o, theme::body(12.5), theme::SOFT, room, 2));
-        let high = first.size().y + 2.0 + second.size().y + more.as_ref().map_or(0.0, |m| m.size().y + 5.0);
-        let mut y = r.center().y - high / 2.0;
-        let step = first.size().y + 2.0;
+        let second = words(&p, &second, theme::body(13.0), tint, room, 1);
+        let step = first.size().y + 3.0;
+        let y = r.center().y - (step + second.size().y) / 2.0;
         p.galley(pos2(x, y), first, ink);
-        y += step;
-        let step = second.size().y + 5.0;
-        p.galley(pos2(x, y), second, tint);
-        if let Some(m) = more {
-            p.galley(pos2(x, y + step), m, theme::SOFT);
-        }
+        p.galley(pos2(x, y + step), second, tint);
     }
 }
 
@@ -221,10 +202,6 @@ struct Line<'a> {
 
 pub(super) fn season_name(s: u32) -> String {
     if s == 0 { "Specials".into() } else { format!("Season {s}") }
-}
-
-fn episodes_in(n: usize) -> String {
-    if n == 1 { "1 episode".into() } else { format!("{n} episodes") }
 }
 
 /// How long it is, or how much of it is left once it was begun. The file knows better than what was
@@ -251,6 +228,5 @@ mod tests {
         assert_eq!(left(0, 3000.0, 1.7, false), "1 min left");
         assert_eq!(left(0, f64::NAN, f32::NAN, false), "");
         assert_eq!((season_name(0), season_name(3)), ("Specials".into(), "Season 3".into()));
-        assert_eq!((episodes_in(1), episodes_in(8)), ("1 episode".into(), "8 episodes".into()));
     }
 }
