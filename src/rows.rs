@@ -52,7 +52,6 @@ const KINDS: &[(&str, &[&str])] = &[
     ("Reality", &["Reality"]),
 ];
 
-pub const ALL: &str = "All";
 pub const SERIES: &str = "Series";
 
 fn in_kind(w: &Work, genres: &[&str]) -> bool {
@@ -65,26 +64,43 @@ fn quality(w: &Work) -> f32 {
     ((votes * w.rating + 60.0 * 6.0) / (votes + 60.0) / 10.0).clamp(0.0, 1.0)
 }
 
-/// What Browse can be narrowed to, in order: everything, series, the kinds and the languages.
-pub fn choices(all: &[Entry]) -> Vec<String> {
-    let mut names = vec![ALL.to_string()];
-    if all.iter().any(|e| e.title.show()) {
-        names.push(SERIES.into());
-    }
-    let works: Vec<&Work> = all.iter().filter_map(|e| e.work.as_deref()).collect();
-    names.extend(KINDS.iter().filter(|(_, g)| works.iter().any(|w| in_kind(w, g))).map(|k| k.0.to_string()));
-    names.extend(languages(all).into_iter().filter(|(_, n)| *n >= 2).map(|(l, _)| language(&l)));
-    names
+/// The kinds there is something of.
+pub fn kinds(all: &[Entry]) -> Vec<String> {
+    let has = |g: &[&str]| all.iter().filter_map(|e| e.work.as_deref()).any(|w| in_kind(w, g));
+    KINDS.iter().filter(|(_, g)| has(g)).map(|k| k.0.to_string()).collect()
 }
 
-pub fn picked(all: &[Entry], choice: &str) -> Vec<Arc<Title>> {
-    let genres = KINDS.iter().find(|k| k.0 == choice).map(|k| k.1);
-    let fits = |e: &&Entry| match (choice, genres, &e.work) {
-        (ALL, ..) => true,
-        (SERIES, ..) => e.title.show(),
-        (_, Some(g), Some(w)) => in_kind(w, g),
-        (_, None, Some(w)) => !w.language.is_empty() && language(&w.language) == choice,
-        _ => false,
+/// The languages two or more titles were made in, the most common first.
+pub fn tongues(all: &[Entry]) -> Vec<String> {
+    languages(all).into_iter().filter(|(_, n)| *n >= 2).map(|(l, _)| language(&l)).collect()
+}
+
+/// What to look at of everything. Nothing chosen is all of it, and what is chosen counts together.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Pick {
+    pub series: bool,
+    pub kind: Option<String>,
+    pub tongue: Option<String>,
+}
+
+impl Pick {
+    /// The choice that shows all of a row.
+    pub fn of_row(name: &str) -> Pick {
+        let name = name.to_string();
+        match name.as_str() {
+            SERIES => Pick { series: true, ..Default::default() },
+            n if KINDS.iter().any(|k| k.0 == n) => Pick { kind: Some(name), ..Default::default() },
+            _ => Pick { tongue: Some(name), ..Default::default() },
+        }
+    }
+}
+
+pub fn picked(all: &[Entry], pick: &Pick) -> Vec<Arc<Title>> {
+    let genres = pick.kind.as_ref().map(|n| KINDS.iter().find(|k| k.0 == n).map_or(&[][..], |k| k.1));
+    let fits = |e: &&Entry| {
+        (!pick.series || e.title.show())
+            && genres.is_none_or(|g| e.work.as_ref().is_some_and(|w| in_kind(w, g)))
+            && pick.tongue.as_ref().is_none_or(|t| e.work.as_ref().is_some_and(|w| !w.language.is_empty() && language(&w.language) == *t))
     };
     all.iter().filter(fits).map(|e| e.title.clone()).collect()
 }
@@ -267,12 +283,16 @@ mod tests {
     #[test]
     fn browse_offers_only_what_there_is() {
         let all = library();
-        let names = choices(&all);
-        assert_eq!(names, [ALL, "Comedies", "Thrillers", "Horror", "Romance", "English", "Malayalam"]);
-        assert_eq!(picked(&all, ALL).len(), 20);
-        assert_eq!(picked(&all, "Romance").len(), 8);
-        assert_eq!(picked(&all, "English").len(), 12);
-        assert!(picked(&all, "no such thing").is_empty());
+        assert_eq!(kinds(&all), ["Comedies", "Thrillers", "Horror", "Romance"]);
+        assert_eq!(tongues(&all), ["English", "Malayalam"]);
+        let n = |p: Pick| picked(&all, &p).len();
+        let (romance, english) = (Pick::of_row("Romance"), Pick::of_row("English"));
+        assert_eq!((n(Pick::default()), n(romance.clone()), n(english.clone()), n(Pick::of_row(SERIES))), (20, 8, 12, 0));
+        // Both at once is what the two have in common.
+        let both = Pick { tongue: english.tongue.clone(), ..romance.clone() };
+        let (a, b) = (picked(&all, &romance), picked(&all, &english));
+        assert_eq!(n(both), a.iter().filter(|t| b.iter().any(|u| u.key == t.key)).count());
+        assert_eq!((n(Pick::of_row("no such thing")), n(Pick { kind: Some("no such thing".into()), ..Default::default() })), (0, 0));
     }
 
     #[test]

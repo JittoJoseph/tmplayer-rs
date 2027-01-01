@@ -19,10 +19,10 @@ use serde_json::json;
 use crate::core::{Auth, Chat, Core, FeedKey, Note};
 use crate::images::Images;
 use crate::media::{bytes, clock, Picture, Video};
-use crate::meta::{Look, Meta, Work};
+use crate::meta::{Details, Look, Meta, Work};
 use crate::mpv::Mpv;
 use crate::names::Name;
-use crate::rows::{self, Entry};
+use crate::rows::{self, Entry, Pick};
 use crate::shelf::{gather, Item, Names, Shelf, Title};
 use crate::store::{now, Listed};
 use parts::{disc, hole, lift, raised, ring, words, Flow};
@@ -92,10 +92,20 @@ pub struct Screens {
     sure: bool,
     entries: Option<(Instant, usize, Arc<Vec<Entry>>)>,
     /// What Browse is narrowed to.
-    choice: String,
+    pick: Pick,
+    /// The copy of a title the viewer chose to play, by the title.
+    copies: HashMap<String, String>,
     /// How many of the latest videos are asked for.
     reach: usize,
     folder: (crossbeam_channel::Sender<String>, crossbeam_channel::Receiver<String>),
+}
+
+/// The words of a wide card: its name, and a little more at the other end of the line.
+struct Label<'a> {
+    first: &'a str,
+    second: &'a str,
+    /// On the picture, in the title's own lettering where there is some, and not under it.
+    over: Option<Option<&'a Details>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -151,7 +161,8 @@ impl Screens {
             images: Images::new(home.join("pictures"), wake.clone()),
             meta: Meta::start(home.join("artwork"), key_for_art(&core), wake),
             entries: None,
-            choice: rows::ALL.into(),
+            pick: Pick::default(),
+            copies: HashMap::new(),
             reach: LIBRARY,
             core,
             names: Names::default(),
@@ -364,8 +375,7 @@ impl Screens {
         self.play(&item.video, t.queue(&item));
     }
 
-    /// What the player calls a video: its title, and the episode or the chat it is from.
-    /// What the player calls a video: its title, and its year or episode. Where it came from and
+    /// What the player calls a video: its title, and for a series the episode. Where it came from and
     /// what its file is called are nothing to look at while watching.
     fn heading(&mut self, v: &Video) -> (String, String) {
         let n = self.names.of(v);
@@ -375,8 +385,7 @@ impl Screens {
         let work = self.work(&n).here();
         let title = work.as_ref().map_or_else(|| n.title.clone(), |w| w.title.clone());
         if !n.show() {
-            let year = work.as_ref().and_then(|w| w.year).or(n.year);
-            return (title, year.map_or_else(String::new, |y| y.to_string()));
+            return (title, String::new());
         }
         let name = self.episode(&n, work.as_deref()).map(|e| e.title).filter(|t| !t.is_empty()).unwrap_or_else(|| n.episode_title.clone());
         let second = if name.is_empty() { n.code() } else { format!("{}  \u{b7}  {name}", n.code()) };
@@ -649,7 +658,8 @@ impl Screens {
         if find {
             self.go(Page::Search);
         }
-        if leave && !self.back() && fullscreen {
+        // With a menu open it only closes that.
+        if leave && !egui::Popup::is_any_open(ui.ctx()) && !self.back() && fullscreen {
             out.leave_fullscreen = true;
         }
         let page = self.pages.last().cloned().unwrap_or(Page::Home);
@@ -747,10 +757,6 @@ impl Screens {
             out.window = Some(Move::Drag);
         }
         let middle = full.top() + 36.0;
-        if self.pages.len() > 1 && disc(ui, pos2(full.left() + 38.0, middle), 38.0, icon::BACK, "Back (Esc)", false, self.keys).clicked() {
-            self.back();
-        }
-
         let wide = full.width() > 900.0;
         let places = [
             (Page::Home, icon::HOME, "Home"),
@@ -760,6 +766,11 @@ impl Screens {
             (Page::Search, icon::SEARCH, "Search"),
             (Page::Settings, icon::SETTINGS, "Settings"),
         ];
+        // The bar leads back from its own places already.
+        let inside = !places.iter().any(|(to, ..)| Some(to) == self.pages.last());
+        if inside && self.pages.len() > 1 && disc(ui, pos2(full.left() + 38.0, middle), 38.0, icon::BACK, "Back (Esc)", false, self.keys).clicked() {
+            self.back();
+        }
         let p = ui.painter().clone();
         let sizes: Vec<f32> = places
             .iter()
@@ -821,7 +832,6 @@ impl Screens {
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
             let t = lift(ui, &resp, false);
             let fill = if what == Move::Close { Color32::from_rgb(210, 48, 56).gamma_multiply(t) } else { Color32::from_white_alpha((44.0 * t) as u8) };
-            ui.painter().rect_filled(r, 9.0, theme::glass(0.38));
             ui.painter().rect_filled(r, 9.0, fill);
             ui.painter().text(r.center(), Align2::CENTER_CENTER, mark, theme::icons(10.5), theme::TEXT);
             if resp.clicked() {
@@ -871,22 +881,24 @@ impl Screens {
     /// A heading over what follows. Returns whether its "See all" was clicked.
     fn heading_line(&mut self, ui: &mut Ui, f: &mut Flow, text: &str, all: bool) -> bool {
         let at = f.at(f.gutter);
-        let g = words(ui.painter(), text, theme::strong(21.0), theme::TEXT, f.inner() - 100.0, 1);
-        let right = at.x + g.size().x;
+        let g = words(ui.painter(), text, theme::strong(20.0), theme::TEXT, f.inner() - 100.0, 1);
+        let size = g.size();
         ui.painter().galley(at, g, theme::TEXT);
-        f.y += 42.0;
+        f.y += 40.0;
         if !all {
             return false;
         }
-        let r = Rect::from_min_size(pos2(right + 14.0, at.y + 1.0), vec2(74.0, 28.0));
+        // The heading itself is the link, and says so once it is pointed at.
+        let r = Rect::from_min_size(at - vec2(0.0, 3.0), size + vec2(86.0, 6.0));
         let resp = ui.interact(r, ui.scope_id().with(("all", text)), Sense::click());
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("See all: {text}")));
         if self.came == Some(resp.id) {
             ui.scroll_to_rect(r.expand2(vec2(0.0, 120.0)), None);
         }
         let t = lift(ui, &resp, self.keys);
-        ui.painter().text(r.left_center() + vec2(0.0, 2.0), Align2::LEFT_CENTER, "See all", theme::strong(13.5), parts::mix(theme::FAINT, theme::TEXT, t));
-        ui.painter().text(r.left_center() + vec2(56.0 + 3.0 * t, 2.0), Align2::CENTER_CENTER, icon::RIGHT, theme::icons(10.0), parts::mix(theme::FAINT, theme::TEXT, t));
+        let x = at.x + size.x + 12.0;
+        ui.painter().text(pos2(x, r.center().y + 1.5), Align2::LEFT_CENTER, "See all", theme::strong(13.5), theme::SOFT.gamma_multiply(t));
+        ui.painter().text(pos2(x + 2.0 + 58.0 * t, r.center().y + 1.5), Align2::CENTER_CENTER, icon::RIGHT, theme::icons(11.0), parts::mix(theme::FAINT, theme::TEXT, t));
         resp.clicked()
     }
 
@@ -959,11 +971,11 @@ impl Screens {
 
     /// Cards in as many columns as fit, only the rows on screen drawn.
     fn cells(&mut self, ui: &mut Ui, f: &mut Flow, n: usize, least: f32, tall: impl Fn(f32) -> f32, mut draw: impl FnMut(&mut Screens, &mut Ui, usize, Rect) -> Response) {
-        let gap = 20.0;
+        let gap = 18.0;
         let columns = ((f.inner() + gap) / (least + gap)).floor().max(2.0) as usize;
         let w = (f.inner() - gap * (columns - 1) as f32) / columns as f32;
         let h = tall(w);
-        let step = h + 26.0;
+        let step = h + gap;
         let top = f.origin.y + f.y;
         let rows = n.div_ceil(columns);
         let from = ((f.screen.top() - top) / step - 1.0).floor().max(0.0) as usize;
@@ -988,10 +1000,10 @@ impl Screens {
     }
 
     fn poster_width(&self, f: &Flow) -> f32 {
-        (f.width * 0.112).clamp(132.0, 214.0)
+        (f.width * 0.118).clamp(132.0, 226.0)
     }
 
-    /// A title as its poster, with its name under it. A click opens its page.
+    /// A title as its poster, which has its name on it already. A click opens its page.
     fn poster(&mut self, ui: &mut Ui, r: Rect, t: &Arc<Title>, row: &str) -> Response {
         let resp = ui.interact(r, ui.scope_id().with(("poster", row, &t.key)), Sense::click());
         let look = self.work(&t.name);
@@ -1024,36 +1036,9 @@ impl Screens {
             p.circle_filled(big.right_top() + vec2(-18.0, 18.0), 12.0, theme::glass(0.86));
             p.text(big.right_top() + vec2(-18.0, 18.0), Align2::CENTER_CENTER, icon::CHECK, theme::icons(11.0), theme::ACCENT);
         }
-        let recent = now() as i64 - t.newest().video.date < 2 * 86_400;
-        let best = if t.items.iter().any(|i| i.name.quality == Some("4K")) { Some("4K") } else { None };
-        if let Some(q) = best {
-            parts::badge(&p, q, theme::strong(11.5), big.left_top() + vec2(8.0, 8.0), false, theme::glass(0.82), theme::TEXT);
-        }
         if place > 0.0 {
             parts::progress(&p, Rect::from_min_max(pos2(big.left() + 10.0, big.bottom() - 13.0), pos2(big.right() - 10.0, big.bottom() - 9.0)), place);
         }
-        let g = words(&p, &name, theme::strong(14.0), theme::TEXT, r.width(), 1);
-        p.galley(pos2(pic.left(), pic.bottom() + 10.0), g, theme::TEXT);
-        let mut facts = vec![];
-        if let Some(y) = work.as_ref().and_then(|w| w.year).or(t.name.year) {
-            facts.push(y.to_string());
-        }
-        if t.show() {
-            let n = t.episodes().len();
-            facts.push(if n == 1 { t.newest().name.code() } else { format!("{n} episodes") });
-        } else if t.items.len() > 1 {
-            facts.push(format!("{} versions", t.items.len()));
-        } else if let Some(q) = t.name.quality.filter(|q| *q != "4K") {
-            facts.push(q.into());
-        }
-        let mut x = pic.left();
-        if recent {
-            p.circle_filled(pos2(x + 3.5, pic.bottom() + 41.0), 3.5, theme::NEW);
-            x += 13.0;
-        }
-        let g = words(&p, &facts.join("  \u{b7}  "), theme::body(12.5), theme::FAINT, r.right() - x, 1);
-        p.galley(pos2(x, pic.bottom() + 31.0), g, theme::FAINT);
-
         self.title_menu(&resp, t);
         if resp.clicked() {
             self.go(Page::Title(t.key.clone()));
@@ -1077,11 +1062,11 @@ impl Screens {
         ui.painter().galley(pos2(r.left() + 12.0, r.bottom() - 16.0 - g.size().y), g, theme::TEXT);
     }
 
-    /// A wide card: a picture, and two lines under it. `shade` of them is drawn by the caller.
+    /// A wide card: a picture, and what it is called under it or on it.
     #[allow(clippy::too_many_arguments)]
-    fn wide(&mut self, ui: &mut Ui, r: Rect, id: egui::Id, art: &str, size: &'static str, thumb: &Picture, lines: (&str, &str), place: f32, corner: &str) -> Response {
+    fn wide(&mut self, ui: &mut Ui, r: Rect, id: egui::Id, art: &str, size: &'static str, thumb: &Picture, label: Label, place: f32, corner: &str) -> Response {
         let resp = ui.interact(r, id, Sense::click());
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{} {}", lines.0, lines.1)));
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{} {}", label.first, label.second)));
         if !ui.is_rect_visible(r) {
             return resp;
         }
@@ -1108,13 +1093,37 @@ impl Screens {
         if !corner.is_empty() {
             parts::badge(&p, corner, theme::strong(11.5), big.right_bottom() - vec2(8.0, low), true, theme::glass(0.82), theme::TEXT);
         }
-        if place > 0.0 {
-            parts::progress(&p, Rect::from_min_max(pos2(big.left() + 10.0, big.bottom() - 13.0), pos2(big.right() - 10.0, big.bottom() - 9.0)), place);
+        if label.over.is_some() {
+            let shade = self.images.shade(ui.ctx());
+            egui::Image::new(&shade).corner_radius(theme::ROUND).paint_at(ui, big);
         }
-        let g = words(&p, lines.0, theme::strong(14.0), theme::TEXT, r.width(), 1);
+        if place > 0.0 {
+            parts::progress(&p, Rect::from_min_max(pos2(big.left() + 14.0, big.bottom() - 14.0), pos2(big.right() - 14.0, big.bottom() - 10.0)), place);
+        }
+        if let Some(logo) = label.over {
+            let foot = big.left_bottom() + vec2(14.0, if place > 0.0 { -24.0 } else { -14.0 });
+            let mut room = big.width() - 28.0;
+            if !label.second.is_empty() {
+                let g = p.layout_no_wrap(label.second.into(), theme::strong(12.5), theme::TEXT);
+                room -= g.size().x + 12.0;
+                p.galley(pos2(big.right() - 14.0 - g.size().x, foot.y - g.size().y), g, theme::TEXT);
+            }
+            let lettering = logo.filter(|d| !d.logo.is_empty()).and_then(|d| Some((self.images.web(&d.logo, "w500")?.0, d.logo_shape)));
+            if let Some((tex, shape)) = lettering {
+                // The same area for every shape, as on the stage.
+                let h = (big.area() * 0.085 / shape).sqrt().min(big.height() * 0.4).min(room.min(big.width() * 0.62) / shape);
+                egui::Image::new(&tex).paint_at(ui, Rect::from_min_size(foot - vec2(0.0, h), vec2(h * shape, h)));
+            } else {
+                let g = words(&p, label.first, theme::display(17.0), theme::TEXT, room, 2);
+                p.galley(foot - vec2(0.0, g.size().y), g, theme::TEXT);
+            }
+            return resp;
+        }
+        let g = p.layout_no_wrap(label.second.into(), theme::body(12.5), theme::FAINT);
+        let room = r.width() - if label.second.is_empty() { 0.0 } else { g.size().x + 14.0 };
+        p.galley(pos2(pic.right() - g.size().x, pic.bottom() + 12.0), g, theme::FAINT);
+        let g = words(&p, label.first, theme::strong(14.0), theme::TEXT, room, 1);
         p.galley(pos2(pic.left(), pic.bottom() + 10.0), g, theme::TEXT);
-        let g = words(&p, lines.1, theme::body(12.5), theme::FAINT, r.width(), 1);
-        p.galley(pos2(pic.left(), pic.bottom() + 31.0), g, theme::FAINT);
         resp
     }
 
@@ -1122,14 +1131,9 @@ impl Screens {
     fn clip(&mut self, ui: &mut Ui, r: Rect, v: &Arc<Video>, row: &str, queue: &[Arc<Video>]) -> Response {
         let n = self.names.of(v);
         let (place, finished, length) = self.watched(v);
-        let mut facts = vec![parts::ago(now() as i64 - v.date)];
-        if v.size > 0 {
-            facts.push(bytes(v.size));
-        }
-        facts.retain(|f| !f.is_empty());
         let corner = if length > 1.0 { clock(length) } else { String::new() };
         let id = ui.scope_id().with(("clip", row, v.chat, v.message));
-        let resp = self.wide(ui, r, id, "", "w300", &v.thumb, (&n.title, &facts.join("  \u{b7}  ")), place, &corner);
+        let resp = self.wide(ui, r, id, "", "w300", &v.thumb, Label { first: &n.title, second: &parts::ago(now() as i64 - v.date), over: None }, place, &corner);
         if finished && ui.is_rect_visible(r) {
             let c = pos2(r.right() - 18.0, r.top() + 18.0);
             ui.painter().circle_filled(c, 12.0, theme::glass(0.86));

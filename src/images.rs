@@ -51,6 +51,7 @@ pub struct Images {
     web: Arc<Queue>,
     made: Receiver<(Key, Option<Made>)>,
     frame: u64,
+    shade: Option<TextureHandle>,
 }
 
 /// Bytes of pictures handed to the GPU in one frame at most, so a screenful arriving at once
@@ -208,10 +209,24 @@ impl Images {
                 }
             });
         }
-        Images { slots: HashMap::new(), work, web, made, frame: 0 }
+        Images { slots: HashMap::new(), work, web, made, frame: 0, shade: None }
     }
 
     /// Once a frame, before anything is drawn.
+    /// Dark at the foot and clear from the middle up, to stretch over a picture with words on it.
+    /// A picture of its own, as only those can have round corners.
+    pub fn shade(&mut self, ctx: &Context) -> TextureHandle {
+        self.shade
+            .get_or_insert_with(|| {
+                let dark = |i: usize| {
+                    let t = ((i as f32 / 63.0 - 0.35) / 0.65).clamp(0.0, 1.0);
+                    Color32::from_black_alpha((t * t * (3.0 - 2.0 * t) * 215.0) as u8)
+                };
+                ctx.load_texture("shade", ColorImage::new([1, 64], (0..64).map(dark).collect()), TextureOptions::LINEAR)
+            })
+            .clone()
+    }
+
     pub fn begin(&mut self, ctx: &Context, core: &Core) {
         self.frame += 1;
         for (id, path) in core.pictures.1.try_iter() {

@@ -124,10 +124,14 @@ pub fn pill(ui: &mut Ui, at: Pos2, mark: &str, text: &str, strong: bool, keys: b
     if keys && resp.has_focus() {
         p.rect_stroke(r.expand(3.0), r.height() / 2.0 + 3.0, Stroke::new(2.0, Color32::WHITE), StrokeKind::Outside);
     }
-    if !mark.is_empty() {
+    // What opens a menu has its mark at the end.
+    let opens = mark == icon::DOWN;
+    if opens {
+        p.text(pos2(r.right() - 27.0, r.center().y + 1.0), Align2::CENTER_CENTER, mark, theme::icons(11.0), ink);
+    } else if !mark.is_empty() {
         p.text(pos2(r.left() + 31.0, r.center().y), Align2::CENTER_CENTER, mark, theme::icons(16.0), ink);
     }
-    p.galley(pos2(r.left() + 24.0 + head, r.center().y - g.size().y / 2.0), g, ink);
+    p.galley(pos2(r.left() + 24.0 + if opens { 0.0 } else { head }, r.center().y - g.size().y / 2.0), g, ink);
     resp
 }
 
@@ -182,36 +186,92 @@ pub fn ago(seconds: i64) -> String {
     }
 }
 
-/// One choice out of a few, as a row of words. Returns the one clicked.
-pub fn choices(ui: &mut Ui, at: Pos2, names: &[String], now: usize, keys: bool) -> Option<usize> {
-    chips(ui, at, f32::INFINITY, names, now, keys).0
-}
-
-/// The same on as many lines as it takes, with the height they have.
-pub fn chips(ui: &mut Ui, at: Pos2, wide: f32, names: &[String], now: usize, keys: bool) -> (Option<usize>, f32) {
-    let (mut x, mut y) = (at.x, at.y);
+/// One choice out of a few, as a row of words. Returns the one clicked, and how wide they are.
+pub fn chips(ui: &mut Ui, at: Pos2, names: &[String], now: usize, keys: bool) -> (Option<usize>, f32) {
+    let mut x = at.x;
     let mut picked = None;
     for (i, n) in names.iter().enumerate() {
-        let p = ui.painter().clone();
-        let g = p.layout_no_wrap(n.clone(), theme::strong(14.0), if i == now { theme::INK } else { theme::TEXT });
-        let r = Rect::from_min_size(pos2(x, y), vec2(g.size().x + 32.0, 36.0));
-        let r = if r.right() > at.x + wide && x > at.x { r.translate(vec2(at.x - x, 46.0)) } else { r };
-        y = r.top();
-        let resp = ui.interact(r, ui.scope_id().with(("choice", n)), Sense::click());
-        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, i == now, n));
-        let t = lift(ui, &resp, keys);
-        p.rect_filled(r, 18.0, if i == now { Color32::from_gray(236) } else { Color32::from_white_alpha(20 + (26.0 * t) as u8) });
-        if keys && resp.has_focus() {
-            p.rect_stroke(r.expand(3.0), 21.0, Stroke::new(2.0, Color32::WHITE), StrokeKind::Outside);
-        }
-        let ink = if i == now { theme::INK } else { theme::TEXT };
-        p.galley(r.center() - g.size() / 2.0, g, ink);
+        let (resp, r) = chip(ui, pos2(x, at.y), n, "", i == now, keys);
         if resp.clicked() {
             picked = Some(i);
         }
-        x = r.right() + 10.0;
+        x = r.right() + 8.0;
     }
-    (picked, y + 36.0 - at.y)
+    (picked, x - 8.0 - at.x)
+}
+
+fn chip(ui: &mut Ui, at: Pos2, text: &str, mark: &str, on: bool, keys: bool) -> (Response, Rect) {
+    let p = ui.painter().clone();
+    let ink = if on { theme::INK } else { theme::TEXT };
+    let g = p.layout_no_wrap(text.into(), theme::strong(14.0), ink);
+    let tail = if mark.is_empty() { 0.0 } else { 20.0 };
+    let r = Rect::from_min_size(at, vec2(g.size().x + 32.0 + tail, 36.0));
+    let resp = ui.interact(r, ui.scope_id().with(("chip", text, at.x as i32)), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, text));
+    let t = lift(ui, &resp, keys);
+    p.rect_filled(r, 18.0, if on { Color32::from_gray(236) } else { Color32::from_white_alpha(20 + (26.0 * t) as u8) });
+    if keys && resp.has_focus() {
+        p.rect_stroke(r.expand(3.0), 21.0, Stroke::new(2.0, Color32::WHITE), StrokeKind::Outside);
+    }
+    if !mark.is_empty() {
+        p.text(pos2(r.right() - 20.0, r.center().y + 0.5), Align2::CENTER_CENTER, mark, theme::icons(10.0), ink);
+    }
+    p.galley(pos2(r.left() + 16.0, r.center().y - g.size().y / 2.0), g, ink);
+    (resp, r)
+}
+
+/// A list that opens under its own button, where nothing chosen means everything. Returns how
+/// wide the button is.
+pub fn filter(ui: &mut Ui, at: Pos2, what: &str, names: &[String], now: &mut Option<String>, keys: bool) -> f32 {
+    let (resp, r) = chip(ui, at, now.as_deref().unwrap_or(what), icon::DOWN, now.is_some(), keys);
+    menu(&resp, |ui| {
+        if option(ui, "Any", "", now.is_none()) {
+            *now = None;
+        }
+        for n in names {
+            if option(ui, n, "", now.as_ref() == Some(n)) {
+                *now = Some(n.clone());
+            }
+        }
+    });
+    r.width()
+}
+
+/// Opens under what `resp` is of when that is clicked, and closes with a choice.
+pub fn menu(resp: &Response, add: impl FnOnce(&mut Ui)) {
+    egui::Popup::menu(resp).gap(8.0).show(|ui| {
+        ui.set_width(250.0);
+        ui.spacing_mut().item_spacing.y = 2.0;
+        egui::ScrollArea::vertical().max_height(420.0).show(ui, add);
+    });
+}
+
+/// A line of a menu, with a tick if it is the one chosen and a little more at its end.
+pub fn option(ui: &mut Ui, text: &str, more: &str, on: bool) -> bool {
+    line(ui, text, more, on, 34.0)
+}
+
+/// A line of a menu of things to do, where nothing is ticked.
+pub fn action(ui: &mut Ui, text: &str, more: &str) -> bool {
+    line(ui, text, more, false, 14.0)
+}
+
+fn line(ui: &mut Ui, text: &str, more: &str, on: bool, left: f32) -> bool {
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, text));
+    let p = ui.painter().with_clip_rect(r);
+    if resp.hovered() || resp.has_focus() {
+        p.rect_filled(r, 8.0, Color32::from_white_alpha(22));
+    }
+    if on {
+        p.text(r.left_center() + vec2(17.0, 0.0), Align2::CENTER_CENTER, icon::CHECK, theme::icons(12.0), theme::TEXT);
+    }
+    let tail = p.layout_no_wrap(more.into(), theme::body(13.0), theme::FAINT);
+    let room = r.width() - left - 12.0 - if more.is_empty() { 0.0 } else { tail.size().x + 12.0 };
+    let g = words(&p, text, if on { theme::strong(14.0) } else { theme::body(14.0) }, theme::TEXT, room, 1);
+    p.galley(pos2(r.left() + left, r.center().y - g.size().y / 2.0), g, theme::TEXT);
+    p.galley(pos2(r.right() - 12.0 - tail.size().x, r.center().y - tail.size().y / 2.0), tail, theme::FAINT);
+    resp.clicked()
 }
 
 /// A search field as wide as `r`.

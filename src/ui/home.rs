@@ -9,9 +9,6 @@ struct Next {
     title: Option<Arc<Title>>,
     video: Arc<Video>,
     place: f32,
-    left: f64,
-    /// The episode after one that was finished.
-    fresh: bool,
     at: u64,
 }
 
@@ -64,14 +61,14 @@ impl Screens {
         for (video, position, duration, at) in left {
             let video = Arc::new(video);
             let title = self.title_of(&video);
-            go_on.push(Next { title, video, place: (position / duration.max(1.0)) as f32, left: duration - position, fresh: false, at });
+            go_on.push(Next { title, video, place: (position / duration.max(1.0)) as f32, at });
         }
         for (video, at) in done {
             let Some(t) = self.title_of(&Arc::new(video)).filter(|t| t.show()) else { continue };
             let (item, place) = t.next(&core.store.get());
             let seen = core.store.get().watch.get(&item.video.key()).is_some_and(|w| w.finished);
             if place == 0.0 && !seen && !t.finished(&core.store.get()) {
-                go_on.push(Next { title: Some(t), video: item.video, place: 0.0, left: 0.0, fresh: true, at });
+                go_on.push(Next { title: Some(t), video: item.video, place: 0.0, at });
             }
         }
         go_on.sort_by_key(|n| std::cmp::Reverse(n.at));
@@ -113,7 +110,7 @@ impl Screens {
 
         self.stage(ui, f, &made.recent, loading);
         let w = self.poster_width(f);
-        let (poster, wide) = (vec2(w, w * 1.5 + 50.0), vec2(w * 1.72, w * 1.72 * 9.0 / 16.0 + 50.0));
+        let (poster, wide) = (vec2(w, w * 1.5), vec2(w * 1.86, w * 1.86 * 9.0 / 16.0));
         if !made.go_on.is_empty() {
             self.heading_line(ui, f, "Continue watching", false);
             self.row(ui, f, "go on", made.go_on.len(), wide, 18.0, 0, |me, ui, i, r| me.next_card(ui, r, &made.go_on[i]));
@@ -134,27 +131,27 @@ impl Screens {
             }
             return;
         }
-        let section = |me: &mut Screens, ui: &mut Ui, f: &mut Flow, id: &str, name: &str, list: &[Arc<Title>], to: Option<(Page, &str)>| {
+        let section = |me: &mut Screens, ui: &mut Ui, f: &mut Flow, id: &str, name: &str, list: &[Arc<Title>], to: Option<(Page, Pick)>| {
             if list.is_empty() {
                 return;
             }
             if me.heading_line(ui, f, name, to.is_some()) {
-                let (page, choice) = to.expect("a link");
-                me.choice = choice.into();
+                let (page, pick) = to.expect("a link");
+                me.pick = pick;
                 me.go(page);
             }
             me.row(ui, f, id, list.len(), poster, 18.0, 0, |me, ui, i, r| me.poster(ui, r, &list[i], id));
             f.y += 30.0;
         };
-        section(self, ui, f, "recent", "Recently added", &made.recent, Some((Page::Browse, rows::ALL)));
+        section(self, ui, f, "recent", "Recently added", &made.recent, Some((Page::Browse, Pick::default())));
         let mine = self.my_list();
-        section(self, ui, f, "mine", "My List", &mine, Some((Page::List, rows::ALL)));
+        section(self, ui, f, "mine", "My List", &mine, Some((Page::List, self.pick.clone())));
         for r in made.more.iter() {
-            section(self, ui, f, &r.id, &r.name, &r.titles, r.whole.then_some((Page::Browse, r.name.as_str())));
+            section(self, ui, f, &r.id, &r.name, &r.titles, r.whole.then(|| (Page::Browse, Pick::of_row(&r.name))));
         }
         if !made.clips.is_empty() {
             self.heading_line(ui, f, "Other videos", false);
-            self.row(ui, f, "clips", made.clips.len(), wide, 18.0, 0, |me, ui, i, r| me.clip(ui, r, &made.clips[i], "home", &[]));
+            self.row(ui, f, "clips", made.clips.len(), wide + vec2(0.0, 30.0), 18.0, 0, |me, ui, i, r| me.clip(ui, r, &made.clips[i], "home", &[]));
             f.y += 30.0;
         }
     }
@@ -162,10 +159,9 @@ impl Screens {
     fn next_card(&mut self, ui: &mut Ui, r: Rect, n: &Next) -> Response {
         let id = ui.scope_id().with(("next", n.video.chat, n.video.message));
         let name = self.names.of(&n.video);
-        let left = if n.left > 60.0 { format!("{} left", parts::minutes((n.left / 60.0).round() as u32)) } else { String::new() };
         let Some(t) = &n.title else {
             let video = self.core.fresh(&n.video);
-            let resp = self.wide(ui, r, id, "", "w300", &video.thumb, (&name.title, &left), n.place, "");
+            let resp = self.wide(ui, r, id, "", "w300", &video.thumb, Label { first: &name.title, second: "", over: Some(None) }, n.place, "");
             self.video_menu(&resp, &n.video, &[]);
             if resp.clicked() {
                 self.play(&n.video, vec![]);
@@ -181,12 +177,9 @@ impl Screens {
         };
         let thumb = if art.is_empty() { self.core.fresh(&n.video).thumb.clone() } else { Picture::default() };
         let title = work.as_ref().map_or_else(|| t.name.title.clone(), |w| w.title.clone());
-        let second = match (t.show(), n.fresh) {
-            (true, true) => format!("Next  \u{b7}  {}", name.code()),
-            (true, false) => [name.code(), left].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("  \u{b7}  "),
-            _ => left,
-        };
-        let resp = self.wide(ui, r, id, &art, size, &thumb, (&title, &second), n.place, "");
+        let code = if t.show() { name.code() } else { String::new() };
+        let details = work.as_ref().and_then(|w| self.meta.details(w).here());
+        let resp = self.wide(ui, r, id, &art, size, &thumb, Label { first: &title, second: &code, over: Some(details.as_deref()) }, n.place, "");
         let go = t.clone();
         resp.context_menu(|ui| {
             ui.set_min_width(200.0);
@@ -282,34 +275,26 @@ impl Screens {
             self.list_or_not(&title);
         }
         let mut y = by - 22.0;
-        let rows = if tall > 620.0 { 3 } else { 2 };
-        let g = words(ui.painter(), &work.overview, theme::body(15.5), theme::SOFT.gamma_multiply(t), width, rows);
+        let g = words(ui.painter(), &work.overview, theme::body(15.5), theme::SOFT.gamma_multiply(t), width, 2);
         y -= g.size().y;
         ui.painter().galley(pos2(x, y), g, theme::SOFT);
         y -= 34.0;
-        self.facts(ui, pos2(x, y), &title, Some(&work), details.as_deref());
+        self.facts(ui, pos2(x, y), &title, Some(&work), details.as_deref(), false);
         y -= 20.0;
         self.sign(ui, pos2(x, y), &work.title, details.as_deref(), width, t);
 
-        // One dot each, the one on stage filling up as its time passes.
+        // One dot each. They stand still, so that an open window at rest draws nothing.
         let mut dx = f.origin.x + f.width - f.gutter;
         for i in (0..cast.len()).rev() {
-            let w = if i == at { 30.0 } else { 8.0 };
-            let r = Rect::from_min_size(pos2(dx - w, by + 20.0), vec2(w, 8.0));
+            let w = if i == at { 22.0 } else { 7.0 };
+            let r = Rect::from_min_size(pos2(dx - w, by + 20.5), vec2(w, 7.0));
             let resp = ui.interact(r.expand2(vec2(5.0, 12.0)), ui.scope_id().with(("dot", i)), Sense::CLICK);
             let up = lift(ui, &resp, false);
-            ui.painter().rect_filled(r, 4.0, Color32::from_white_alpha(80 + (100.0 * up) as u8));
-            if i == at {
-                let part = (passed.as_secs_f32() / stay.as_secs_f32()).clamp(0.27, 1.0);
-                ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(w * part, 8.0)), 4.0, Color32::WHITE);
-                if top && cast.len() > 1 {
-                    ui.ctx().request_repaint_after(Duration::from_millis(120));
-                }
-            }
+            ui.painter().rect_filled(r, 3.5, if i == at { theme::TEXT } else { Color32::from_white_alpha(80 + (100.0 * up) as u8) });
             if resp.clicked() {
                 self.show_on_stage(&cast[i].0.key, true);
             }
-            dx -= w + 10.0;
+            dx -= w + 9.0;
         }
         f.y += base;
     }
@@ -352,6 +337,8 @@ impl Screens {
         ui.set_clip_rect(old);
         let side = Rect::from_min_size(full.min, vec2(full.width() * 0.72, full.height()));
         parts::fade(&p, side, f.ground.gamma_multiply(0.9), Align2::LEFT_CENTER);
+        // Twice, so it is deep behind the words and gone soon after: a snow field has to carry them too.
+        parts::fade(&p, Rect::from_min_size(full.min, vec2(full.width() * 0.62, full.height())), f.ground.gamma_multiply(0.5), Align2::LEFT_CENTER);
         let foot = Rect::from_min_max(pos2(full.left(), full.top() + full.height() * 0.38), full.max);
         parts::fade(&p, foot, f.ground, Align2::CENTER_BOTTOM);
         parts::fade(&p, Rect::from_min_size(full.min, vec2(full.width(), 130.0)), Color32::from_black_alpha(120), Align2::CENTER_TOP);
@@ -376,11 +363,12 @@ impl Screens {
         h
     }
 
-    /// Year, length, kind, and what the copies here are like.
-    pub(super) fn facts(&mut self, ui: &Ui, at: egui::Pos2, t: &Title, w: Option<&Work>, d: Option<&crate::meta::Details>) {
+    /// Year, length and kind; with `all_of_it` also how good it is said to be,
+    /// who it is for and how sharp it is.
+    pub(super) fn facts(&mut self, ui: &Ui, at: egui::Pos2, t: &Title, w: Option<&Work>, d: Option<&crate::meta::Details>, all_of_it: bool) {
         let p = ui.painter();
         let mut x = at.x;
-        if let Some(w) = w.filter(|w| w.rating > 0.0) {
+        if let Some(w) = w.filter(|w| all_of_it && w.rating > 0.0) {
             p.text(pos2(x + 7.0, at.y + 10.0), Align2::CENTER_CENTER, icon::STARRED, theme::icons(12.5), theme::NEW);
             x = p.text(pos2(x + 20.0, at.y + 10.0), Align2::LEFT_CENTER, format!("{:.1}", w.rating), theme::strong(14.5), theme::TEXT).right() + 16.0;
         }
@@ -400,11 +388,15 @@ impl Screens {
         }
         let text = all.join("  \u{b7}  ");
         x = p.text(pos2(x, at.y + 10.0), Align2::LEFT_CENTER, text, theme::body(14.5), theme::TEXT).right() + 14.0;
+        if !all_of_it {
+            return;
+        }
         let mut tags: Vec<String> = d.map(|d| d.certificate.clone()).filter(|c| !c.is_empty()).into_iter().collect();
         let best = t.copies();
-        tags.extend(best[0].name.quality.or_else(|| best[0].video.quality()).map(String::from));
-        if best[0].name.hdr {
-            tags.push("HDR".into());
+        // With more than one copy the button that chooses between them says it.
+        if !t.show() && best.len() == 1 {
+            tags.extend(best[0].name.quality.or_else(|| best[0].video.quality()).map(String::from));
+            tags.extend(best[0].name.hdr.then(|| "HDR".into()));
         }
         for tag in tags {
             let g = p.layout_no_wrap(tag, theme::strong(11.5), theme::SOFT);

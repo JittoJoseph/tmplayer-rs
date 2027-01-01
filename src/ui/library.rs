@@ -3,18 +3,12 @@
 use super::*;
 
 impl Screens {
-    /// The name of a page, under the bar.
-    fn page_name(&mut self, ui: &Ui, f: &mut Flow, name: &str, second: &str) {
+    /// The name of a page, under the bar, for one that the bar does not name.
+    fn page_name(&mut self, ui: &Ui, f: &mut Flow, name: &str) {
         f.y = TOP + 34.0;
         let g = words(ui.painter(), name, theme::display(34.0), theme::TEXT, f.inner(), 1);
         ui.painter().galley(f.at(f.gutter), g, theme::TEXT);
-        f.y += 50.0;
-        if !second.is_empty() {
-            let g = words(ui.painter(), second, theme::body(14.5), theme::SOFT, f.inner(), 1);
-            ui.painter().galley(f.at(f.gutter), g, theme::SOFT);
-            f.y += 26.0;
-        }
-        f.y += 14.0;
+        f.y += 64.0;
     }
 
     fn line(&mut self, ui: &Ui, f: &mut Flow, text: &str) {
@@ -24,23 +18,56 @@ impl Screens {
         f.y += h + 20.0;
     }
 
+    /// What stands in the middle of a page with nothing on it, and how something gets there.
+    fn blank(&mut self, ui: &Ui, f: &mut Flow, mark: &str, first: &str, second: &str) {
+        let p = ui.painter();
+        let x = f.screen.center().x;
+        let mut y = f.origin.y + f.y + ((f.screen.height() - f.y) * 0.34 - 60.0).max(20.0);
+        p.circle_filled(pos2(x, y), 34.0, Color32::from_white_alpha(14));
+        p.text(pos2(x, y), egui::Align2::CENTER_CENTER, mark, theme::icons(24.0), theme::SOFT);
+        y += 56.0;
+        for (text, font, colour) in [(first, theme::display(21.0), theme::TEXT), (second, theme::body(15.0), theme::SOFT)] {
+            if text.is_empty() {
+                continue;
+            }
+            let g = words(p, text, font, colour, f.inner().min(460.0), 3);
+            let h = g.size().y;
+            p.galley(pos2(x - g.size().x / 2.0, y), g, colour);
+            y += h + 8.0;
+        }
+        f.y = y - f.origin.y;
+    }
+
     /// Every title, or those of one kind or language.
     pub(super) fn browse(&mut self, ui: &mut Ui, f: &mut Flow) {
-        self.page_name(ui, f, "Browse", "");
+        f.y = TOP + 26.0;
         let all = self.entries();
-        let names = rows::choices(&all);
-        let now = names.iter().position(|n| *n == self.choice).unwrap_or(0);
-        let (to, high) = parts::chips(ui, f.at(f.gutter), f.inner(), &names, now, self.keys);
-        if let Some(i) = to {
-            self.choice = names[i].clone();
+        let series = all.iter().any(|e| e.title.show());
+        let mut x = f.gutter;
+        if series {
+            let (to, wide) = parts::chips(ui, f.at(x), &["All".into(), "Series".into()], usize::from(self.pick.series), self.keys);
+            if let Some(i) = to {
+                self.pick.series = i == 1;
+            }
+            x += wide + 26.0;
         }
-        f.y += high + 28.0;
-        let list = rows::picked(&all, &names[now]);
+        let (kinds, tongues) = (rows::kinds(&all), rows::tongues(&all));
+        for (what, names, now) in [("Genre", &kinds, &mut self.pick.kind), ("Language", &tongues, &mut self.pick.tongue)] {
+            if !names.is_empty() {
+                x += parts::filter(ui, f.at(x), what, names, now, self.keys) + 10.0;
+            }
+        }
+        f.y += 62.0;
+        let list = rows::picked(&all, &self.pick);
         self.posters(ui, f, &list, "browse");
         let (loading, done, have) = self.core.model().feed(&FeedKey::Everywhere(String::new())).map_or((true, false, 0), |x| (x.loading(), x.done(), x.videos().len()));
         if done {
             if list.is_empty() {
-                self.line(ui, f, "No titles here yet.");
+                if self.pick == Pick::default() {
+                    self.blank(ui, f, icon::BROWSE, "No titles here yet", "They come from the videos in your chats.");
+                } else {
+                    self.blank(ui, f, icon::BROWSE, "Nothing matches these filters", "");
+                }
             }
             return;
         }
@@ -59,7 +86,7 @@ impl Screens {
     }
 
     pub(super) fn chats(&mut self, ui: &mut Ui, f: &mut Flow) {
-        self.page_name(ui, f, "Chats", "");
+        self.page_name(ui, f, "Chats");
         let all = self.core.model().chats();
         let r = Rect::from_min_size(f.at(f.gutter), vec2(f.inner().min(420.0), 44.0));
         let mut filter = std::mem::take(&mut self.chat_filter);
@@ -134,7 +161,7 @@ impl Screens {
             self.core.refresh(&key);
         }
         f.y += 106.0;
-        self.results(ui, f, &key, "This chat has no videos.");
+        self.results(ui, f, &key, "This chat has no videos");
     }
 
     pub(super) fn search(&mut self, ui: &mut Ui, f: &mut Flow) {
@@ -158,12 +185,12 @@ impl Screens {
             }
             return;
         }
-        self.results(ui, f, &FeedKey::Everywhere(query), "No video with that name.");
+        self.results(ui, f, &FeedKey::Everywhere(query), "No video with that name");
     }
 
     fn posters(&mut self, ui: &mut Ui, f: &mut Flow, list: &[Arc<Title>], id: &str) {
         let least = self.poster_width(f) * 0.94;
-        self.cells(ui, f, list.len(), least, |w| w * 1.5 + 50.0, |me, ui, i, r| me.poster(ui, r, &list[i], id));
+        self.cells(ui, f, list.len(), least, |w| w * 1.5, |me, ui, i, r| me.poster(ui, r, &list[i], id));
     }
 
     /// A feed as posters and as clips, with more of it coming in near its end.
@@ -176,9 +203,7 @@ impl Screens {
         let both = !shelf.titles.is_empty() && !shelf.clips.is_empty();
         let clips = if both { self.clips } else { shelf.titles.is_empty() };
         if both {
-            let n = |n: usize| if done { format!("{n}") } else { format!("{n}+") };
-            let names = [format!("Titles  {}", n(shelf.titles.len())), format!("Clips  {}", n(shelf.clips.len()))];
-            if let Some(i) = parts::choices(ui, f.at(f.gutter), &names, usize::from(clips), self.keys) {
+            if let Some(i) = parts::chips(ui, f.at(f.gutter), &["Titles".into(), "Clips".into()], usize::from(clips), self.keys).0 {
                 self.clips = i == 1;
             }
             f.y += 62.0;
@@ -187,14 +212,14 @@ impl Screens {
             let mut queue = shelf.clips.clone();
             queue.sort_by_key(|v| (v.chat, v.message));
             let least = (f.width * 0.17).clamp(210.0, 320.0);
-            self.cells(ui, f, shelf.clips.len(), least, |w| w * 9.0 / 16.0 + 50.0, |me, ui, i, r| me.clip(ui, r, &shelf.clips[i], "feed", &queue));
+            self.cells(ui, f, shelf.clips.len(), least, |w| w * 9.0 / 16.0 + 38.0, |me, ui, i, r| me.clip(ui, r, &shelf.clips[i], "feed", &queue));
         } else {
             self.posters(ui, f, &shelf.titles, "feed");
         }
         if let Some(e) = &error {
             self.line(ui, f, e);
         } else if done && videos.is_empty() {
-            self.line(ui, f, empty);
+            self.blank(ui, f, icon::SEARCH, empty, "");
         }
         let near = f.origin.y + f.y < f.screen.bottom() + 900.0;
         if near && !loading && !done {
@@ -216,10 +241,10 @@ impl Screens {
     }
 
     pub(super) fn list(&mut self, ui: &mut Ui, f: &mut Flow) {
-        self.page_name(ui, f, "My List", "");
+        f.y = TOP + 26.0;
         let all = self.my_list();
         if all.is_empty() {
-            return self.line(ui, f, "Keep a title here with the plus button on its page, or from its right click menu.");
+            return self.blank(ui, f, icon::LIST, "Your list is empty", "Add a title with the plus button on its page.");
         }
         self.posters(ui, f, &all, "list");
     }
@@ -227,20 +252,17 @@ impl Screens {
     pub(super) fn downloads(&mut self, ui: &mut Ui, f: &mut Flow) {
         let core = self.core.clone();
         let folder = core.download_folder();
-        self.page_name(ui, f, "Downloads", &folder.to_string_lossy());
+        f.y = TOP + 30.0;
         let keys = self.keys;
-        let right = f.origin.x + f.width - f.gutter;
-        if disc(ui, pos2(right - 22.0, f.origin.y + TOP + 56.0), 44.0, icon::FOLDER, "Open the folder", false, keys).clicked() {
-            reveal(&folder, false);
-        }
         let mut list = core.store.get().downloads.clone();
         list.sort_by_key(|d| std::cmp::Reverse(d.added));
         if list.is_empty() {
-            return self.line(ui, f, "Nothing saved yet. To keep a video on this PC, use the download button on its page or in the player.");
+            return self.blank(ui, f, icon::DOWNLOAD, "No downloads yet", "Save a title from its page to watch it offline.");
         }
         for d in &list {
-            let r = Rect::from_min_size(f.at(f.gutter), vec2(f.inner(), 92.0));
-            f.y += 104.0;
+            let wide = f.inner().min(920.0);
+            let r = Rect::from_min_size(f.at((f.width - wide) / 2.0), vec2(wide, 92.0));
+            f.y += 100.0;
             if !r.intersects(f.screen) {
                 continue;
             }
@@ -249,7 +271,7 @@ impl Screens {
             let resp = ui.interact(r, ui.scope_id().with(("download", &id)), Sense::click());
             let up = lift(ui, &resp, keys);
             let p = ui.painter().clone();
-            p.rect_filled(r, 14.0, Color32::from_white_alpha(13 + (20.0 * up) as u8));
+            p.rect_filled(r, 14.0, Color32::from_white_alpha((22.0 * up) as u8));
             if keys && resp.has_focus() {
                 p.rect_stroke(r, 14.0, Stroke::new(2.0, Color32::WHITE), egui::StrokeKind::Outside);
             }
@@ -271,7 +293,7 @@ impl Screens {
             let here = d.saved.as_ref().filter(|p| p.exists());
             let going = core.download_progress(&id);
             let (text, ink) = match (&d.saved, &d.error, going) {
-                (Some(_), ..) if here.is_some() => (format!("{}  \u{b7}  on this PC", bytes(d.video.size)), theme::FAINT),
+                (Some(_), ..) if here.is_some() => (bytes(d.video.size), theme::FAINT),
                 (Some(_), ..) => ("The file was moved or deleted".into(), theme::FAINT),
                 (_, Some(e), _) => (e.clone(), theme::BAD),
                 (.., Some(x)) => (format!("{:.0}% of {}", x * 100.0, bytes(d.video.size)), theme::SOFT),
@@ -283,6 +305,13 @@ impl Screens {
                 parts::progress(&p, Rect::from_min_size(pos2(x, r.top() + 72.0), vec2(room.max(40.0), 3.0)), x2);
             }
             let y = r.center().y;
+            // What else can be done with it shows with the pointer on it, and where something is amiss.
+            if !ui.rect_contains_pointer(r) && d.error.is_none() && !(keys && resp.has_focus()) {
+                if resp.clicked() {
+                    self.play(&v, vec![]);
+                }
+                continue;
+            }
             if disc(ui, pos2(r.right() - 36.0, y), 40.0, icon::CLOSE, &format!("Take {title} off this list"), false, false).clicked() {
                 core.forget_download(&id);
             }
@@ -297,5 +326,11 @@ impl Screens {
                 self.play(&v, vec![]);
             }
         }
+        f.y += 16.0;
+        let r = parts::pill(ui, f.at((f.width - f.inner().min(920.0)) / 2.0), icon::FOLDER, "Open the folder", false, keys);
+        if r.on_hover_text(folder.to_string_lossy()).clicked() {
+            reveal(&folder, false);
+        }
+        f.y += 60.0;
     }
 }

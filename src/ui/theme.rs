@@ -35,9 +35,7 @@ pub mod icon {
     pub const VOLUME: &str = "\u{E767}";
     pub const MUTE: &str = "\u{E74F}";
     pub const CAPTIONS: &str = "\u{E7F0}";
-    pub const SPEED: &str = "\u{EC4A}";
     pub const NEXT: &str = "\u{E893}";
-    pub const PREVIOUS: &str = "\u{E892}";
     pub const BACK_10: &str = "\u{ED3C}";
     pub const FORWARD_30: &str = "\u{ED3D}";
     pub const CHECK: &str = "\u{E73E}";
@@ -52,7 +50,11 @@ pub mod icon {
     pub const STARRED: &str = "\u{E735}";
     pub const LEFT: &str = "\u{E76B}";
     pub const RIGHT: &str = "\u{E76C}";
+    pub const DOWN: &str = "\u{E70D}";
+    pub const MORE: &str = "\u{E712}";
     pub const SEEN: &str = "\u{E7B3}";
+    pub const SPEED: &str = "\u{EC4A}";
+    pub const PREVIOUS: &str = "\u{E892}";
     pub const FIT: &str = "\u{E9A6}";
     pub const CAST: &str = "\u{E7F4}";
     pub const MINIMISE: &str = "\u{E921}";

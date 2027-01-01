@@ -61,18 +61,17 @@ impl Screens {
         let core = self.core.clone();
         let before = core.store.get().settings.clone();
         let mut s = before.clone();
-        let g = words(ui.painter(), "Settings", theme::display(34.0), theme::TEXT, 400.0, 1);
         let width = f.inner().min(760.0);
         let left = (f.width - width) / 2.0;
-        f.y = TOP + 34.0;
-        ui.painter().galley(f.at(left), g, theme::TEXT);
-        f.y += 66.0;
+        f.y = TOP + 26.0;
         let area = Rect::from_min_size(f.at(left), vec2(width, 4000.0));
         let used = ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
             panel(ui, "Watching", |ui| {
-                switch(ui, &mut s.autoplay_next, "Play the next one when a video ends", "The next episode of a series, or the next clip of a chat.");
-                switch(ui, &mut s.match_refresh, "Match playback to the screen", "Evens out motion in slow camera moves by changing the speed by less than 1%. Takes effect with the next video.");
-                switch(ui, &mut s.software_decoding, "Decode video without the graphics chip", "Only for a video that shows wrong colours or blocks. Uses far more power.");
+                switch(ui, &mut s.autoplay_next, "Play the next one when a video ends", "");
+                switch(ui, &mut s.match_refresh, "Match playback to the screen", "Smoother slow camera moves. Starts with the next video.");
+                switch(ui, &mut s.software_decoding, "Decode video without the graphics chip", "Only if a video shows wrong colours or blocks.");
+            });
+            panel(ui, "Sound and subtitles", |ui| {
                 line(ui, "Subtitle size", |ui| {
                     ui.add(egui::Slider::new(&mut s.subtitle_scale, 0.5..=2.0).step_by(0.1).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
                 });
@@ -82,27 +81,23 @@ impl Screens {
                 line(ui, "Preferred subtitle languages", |ui| {
                     ui.add(field(&mut s.subtitle_languages, "for example: ml,en", 200.0));
                 });
-            });
-            panel(ui, "Online subtitles", |ui| {
-                line(ui, "Your own OpenSubtitles key", |ui| {
+                line(ui, "OpenSubtitles key", |ui| {
                     ui.add(field(&mut s.subtitles_key, "optional", 260.0).password(true));
                 });
-                note(ui, "With a free key from opensubtitles.com, the subtitles menu of the player can look for subtitles in your preferred languages.");
+                note(ui, "With a free key from opensubtitles.com, the player can look for subtitles online.");
             });
             panel(ui, "Artwork", |ui| {
-                switch(ui, &mut s.artwork, "Posters and descriptions from the web", "The title of a video is looked up at TMDB. Nothing else about you or your chats is sent. Without it, pages show the pictures Telegram has.");
-                line(ui, "Your own TMDB key", |ui| {
+                switch(ui, &mut s.artwork, "Posters and descriptions from the web", "Only a title and its year are looked up, nothing about you or your chats.");
+                line(ui, "TMDB key", |ui| {
                     ui.add(field(&mut s.tmdb_key, "optional", 260.0).password(true));
                 });
-                note(ui, "Without a key, artwork comes by way of tmplayer.org, which many people share. A free key from themoviedb.org goes there directly.");
-                ui.add_space(4.0);
                 note(ui, "This product uses the TMDB API but is not endorsed or certified by TMDB.");
             });
             panel(ui, "Storage", |ui| {
                 line(ui, "Space for streamed videos", |ui| {
                     ui.add(egui::Slider::new(&mut s.cache_gb, 0..=100).logarithmic(true).suffix(" GB"));
                 });
-                note(ui, "The oldest are deleted when a video is closed. At 0 nothing streamed is kept.");
+                note(ui, "The oldest are deleted first.");
                 line(ui, &format!("In use: {}", bytes(core.cached_bytes())), |ui| {
                     if ui.button("Clear now").clicked() {
                         core.clear_cache();
@@ -147,7 +142,7 @@ impl Screens {
                     }
                 });
                 if core.places.shared {
-                    note(ui, "This is the sign in of the TMPlayer already on this PC. Signing out here signs that one out too.");
+                    note(ui, "Shared with the other TMPlayer on this PC: signing out here signs that one out too.");
                 }
             });
             panel(ui, "Keys", |ui| {
@@ -163,6 +158,7 @@ impl Screens {
                         ("S, A", "Next subtitles, next sound track"),
                         ("[ and ]", "Speed"),
                         ("N, P", "Next, previous video"),
+                        ("Drop a file", "Add subtitles while playing"),
                         ("I", "Playback details"),
                     ] {
                         ui.label(RichText::new(k).font(theme::strong(13.5)));

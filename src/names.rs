@@ -318,11 +318,6 @@ impl Name {
             _ => String::new(),
         }
     }
-
-    /// "1080p  ·  HDR  ·  Blu-ray  ·  5.1".
-    pub fn facts(&self) -> Vec<&'static str> {
-        [self.quality, self.hdr.then_some("HDR"), self.source, self.sound].into_iter().flatten().collect()
-    }
 }
 
 /// A language from its code, as files name it: "en", "eng" or "en-US".
@@ -442,7 +437,7 @@ mod tests {
         let list: serde_json::Value = serde_json::from_slice(&std::fs::read(std::env::var("TMPLAYER_NAMES").unwrap()).unwrap()).unwrap();
         for v in list.as_array().unwrap() {
             let n = parse(v["fn"].as_str().unwrap_or(""), v["cap"].as_str().unwrap_or(""), v["d"].as_i64().unwrap_or(0), v["s"].as_u64().unwrap_or(0));
-            println!("{} | {} | {:?} {} {:?} {:?} | {}", if n.known { "T" } else { "-" }, n.title, n.year, n.code(), n.episode_title, n.facts(), n.languages.join(","));
+            println!("{} | {} | {:?} {} {:?} {:?} | {}", if n.known { "T" } else { "-" }, n.title, n.year, n.code(), n.episode_title, [n.quality, n.source, n.sound], n.languages.join(","));
         }
     }
 }
