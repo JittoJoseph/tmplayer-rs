@@ -303,7 +303,7 @@ fn grid(ui: &mut Ui, items: &[(&str, String, bool)], columns: usize, wide: f32) 
     let mut picked = None;
     for (i, (n, more, on)) in items.iter().enumerate() {
         let r = Rect::from_min_size(all.min + vec2((i / rows) as f32 * wide, (i % rows) as f32 * ITEM), vec2(wide, ITEM));
-        if item(ui, r, "", n, more, *on) {
+        if item(ui, r, "", n, more, Some(*on)) {
             picked = Some(i);
         }
     }
@@ -313,11 +313,11 @@ fn grid(ui: &mut Ui, items: &[(&str, String, bool)], columns: usize, wide: f32) 
 /// What everything that opens over a page lies on.
 pub fn surface() -> egui::Frame {
     egui::Frame::new()
-        .fill(Color32::from_rgba_unmultiplied(30, 30, 36, 250))
-        .stroke(Stroke::new(1.0, Color32::from_white_alpha(20)))
-        .corner_radius(16.0)
-        .inner_margin(7.0)
-        .shadow(egui::Shadow { offset: [0, 16], blur: 48, spread: 0, color: Color32::from_black_alpha(170) })
+        .fill(theme::SURFACE)
+        .stroke(Stroke::new(1.0, Color32::from_white_alpha(18)))
+        .corner_radius(14.0)
+        .inner_margin(8.0)
+        .shadow(egui::Shadow { offset: [0, 12], blur: 40, spread: 0, color: Color32::from_black_alpha(150) })
 }
 
 /// From 0 to 1 while something that has just opened comes in, and whether this is its first moment.
@@ -335,7 +335,9 @@ pub fn arrive(ui: &Ui, id: egui::Id) -> (f32, bool) {
 }
 
 /// What is inside a popup: the surface, coming in, with the focus on the choice made before.
-fn inside(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui)) {
+fn inside(ui: &mut Ui, width: f32, over: bool, add: impl FnOnce(&mut Ui)) {
+    // What was picked where nothing closes by it does not count here.
+    picked(ui.ctx());
     let (t, first) = arrive(ui, ui.scope_id().with("arrive"));
     ui.set_opacity(t);
     let place = egui::Id::unique("first in menu");
@@ -343,17 +345,24 @@ fn inside(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui)) {
         ui.data_mut(|d| d.remove::<(egui::Id, bool)>(place));
     }
     let tall = (ui.ctx().content_rect().height() * 0.66).max(160.0);
-    surface().show(ui, |ui| {
+    // One that opens from another menu stands off it.
+    let on = if over { surface().fill(Color32::from_rgb(43, 43, 47)) } else { surface() };
+    on.show(ui, |ui| {
         ui.set_width(width);
         ui.set_max_height(tall);
         ui.spacing_mut().item_spacing.y = 0.0;
         egui::ScrollArea::vertical().max_height(tall).show(ui, add);
     });
-    if first && keys(ui) {
+    // One opened with the mouse gives the keys their place once they are used.
+    let given = egui::Id::unique("menu has the focus");
+    let had = !first && ui.data(|d| d.get_temp(given)).unwrap_or(false);
+    if keys(ui) && !had {
         if let Some((id, _)) = ui.data(|d| d.get_temp::<(egui::Id, bool)>(place)) {
             ui.memory_mut(|m| m.request_focus(id));
         }
     }
+    let now = keys(ui);
+    ui.data_mut(|d| d.insert_temp(given, now));
 }
 
 /// Opens under what `resp` is of when that is clicked, and closes with a choice.
@@ -364,10 +373,14 @@ pub fn menu(resp: &Response, width: f32, add: impl FnOnce(&mut Ui)) {
 fn popup(resp: &Response, close: egui::PopupCloseBehavior, width: f32, add: impl FnOnce(&mut Ui)) {
     let id = egui::Popup::default_response_id(resp);
     let before = egui::Popup::is_id_open(&resp.ctx, id);
-    // At the right of the window it ends where its button does.
-    let end = resp.rect.center().x > resp.ctx.content_rect().center().x;
+    // At the right of the window it ends where its button does, unless that is in a menu itself.
+    let over = resp.layer_id.order == egui::Order::Foreground;
+    let end = resp.rect.center().x > resp.ctx.content_rect().center().x && !over;
     let align = if end { egui::RectAlign::BOTTOM_END } else { egui::RectAlign::BOTTOM_START };
-    egui::Popup::menu(resp).align(align).close_behavior(close).gap(8.0).frame(egui::Frame::NONE).show(|ui| inside(ui, width, add));
+    egui::Popup::menu(resp).align(align).close_behavior(close).gap(8.0).frame(egui::Frame::NONE).show(|ui| inside(ui, width, over, add));
+    if picked(&resp.ctx) && close == egui::PopupCloseBehavior::CloseOnClick {
+        egui::Popup::close_id(&resp.ctx, id);
+    }
     // The keys go on from where they were.
     let now = egui::Popup::is_id_open(&resp.ctx, id);
     if before && !now && resp.ctx.data(|d| d.get_temp(egui::Id::unique("keys"))).unwrap_or(false) {
@@ -377,14 +390,26 @@ fn popup(resp: &Response, close: egui::PopupCloseBehavior, width: f32, add: impl
 
 /// Opens at the pointer with the other mouse button.
 pub fn context(resp: &Response, add: impl FnOnce(&mut Ui)) {
-    egui::Popup::context_menu(resp).frame(egui::Frame::NONE).show(|ui| inside(ui, 268.0, add));
+    egui::Popup::context_menu(resp).frame(egui::Frame::NONE).show(|ui| {
+        inside(ui, 268.0, false, add);
+        if picked(ui.ctx()) {
+            ui.close();
+        }
+    });
+}
+
+/// Whether a line was just picked, which closes its menu with the keys too.
+fn picked(ctx: &egui::Context) -> bool {
+    ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique("picked in menu"))).is_some()
 }
 
 /// How tall a line of a menu is.
-pub const ITEM: f32 = 40.0;
+pub const ITEM: f32 = 38.0;
 
-/// A line of a menu: a mark, what it is, a little more at the end, and a tick for the one chosen.
-fn item(ui: &mut Ui, r: Rect, mark: &str, text: &str, more: &str, on: bool) -> bool {
+/// A line of a menu: a mark, what it is, and a little more at the end. `on` is for one of several
+/// choices, which all leave room in front for the tick of the chosen one.
+fn item(ui: &mut Ui, r: Rect, mark: &str, text: &str, more: &str, on: Option<bool>) -> bool {
+    let (choice, on) = (on.is_some(), on == Some(true));
     // By its place in the menu, for the menu itself moves while it finds its own.
     let place = (r.min - ui.max_rect().min).round();
     let resp = ui.interact(r, ui.scope_id().with(("item", text, place.x as i32, place.y as i32)), Sense::click());
@@ -399,17 +424,16 @@ fn item(ui: &mut Ui, r: Rect, mark: &str, text: &str, more: &str, on: bool) -> b
     let p = ui.painter().clone();
     let lit = if keys(ui) { resp.has_focus() } else { resp.hovered() };
     if lit {
-        p.rect_filled(r, 10.0, Color32::from_white_alpha(26));
+        p.rect_filled(r, 8.0, Color32::from_white_alpha(22));
     }
     let ink = if lit || on { theme::TEXT } else { theme::SOFT };
-    let left = if mark.is_empty() { 14.0 } else { 44.0 };
+    let left = if choice { 36.0 } else if mark.is_empty() { 14.0 } else { 44.0 };
     if !mark.is_empty() {
         p.text(pos2(r.left() + 22.0, r.center().y), Align2::CENTER_CENTER, mark, theme::icons(15.0), ink);
     }
     let mut right = r.right() - 14.0;
     if on {
-        p.text(pos2(right - 6.0, r.center().y), Align2::CENTER_CENTER, icon::CHECK, theme::icons(12.0), theme::ACCENT);
-        right -= 24.0;
+        p.text(pos2(r.left() + 19.0, r.center().y + 1.0), Align2::CENTER_CENTER, icon::CHECK, theme::icons(13.0), theme::TEXT);
     }
     if !more.is_empty() {
         let g = p.layout_no_wrap(more.into(), theme::body(13.0), theme::FAINT);
@@ -419,6 +443,9 @@ fn item(ui: &mut Ui, r: Rect, mark: &str, text: &str, more: &str, on: bool) -> b
     }
     let g = words(&p, text, if on { theme::strong(14.5) } else { theme::body(14.5) }, ink, right - r.left() - left, 1);
     p.galley(pos2(r.left() + left, r.center().y - g.size().y / 2.0), g, ink);
+    if resp.clicked() {
+        ui.data_mut(|d| d.insert_temp(egui::Id::unique("picked in menu"), true));
+    }
     resp.clicked()
 }
 
@@ -429,21 +456,75 @@ fn next_line(ui: &mut Ui) -> Rect {
 /// A line of a menu of choices.
 pub fn option(ui: &mut Ui, text: &str, more: &str, on: bool) -> bool {
     let r = next_line(ui);
-    item(ui, r, "", text, more, on)
+    item(ui, r, "", text, more, Some(on))
 }
 
 /// A line of a menu of things to do.
 pub fn action(ui: &mut Ui, mark: &str, text: &str, more: &str) -> bool {
     let r = next_line(ui);
-    item(ui, r, mark, text, more, false)
+    item(ui, r, mark, text, more, None)
 }
 
 /// The name of a menu that opened from another, which leads back there.
 pub fn head(ui: &mut Ui, text: &str) -> bool {
     let r = next_line(ui);
-    let clicked = item(ui, r, icon::LEFT, text, "", false);
-    rule(ui);
+    let clicked = item(ui, r, icon::LEFT, text, "", None);
+    ui.add_space(4.0);
     clicked
+}
+
+/// What the lines under it are.
+pub fn title(ui: &mut Ui, text: &str) {
+    let r = next_line(ui);
+    ui.painter().text(pos2(r.left() + 14.0, r.center().y), Align2::LEFT_CENTER, text, theme::strong(15.5), theme::TEXT);
+}
+
+/// Values from low to high side by side, as wide as the menu. Returns the one clicked.
+pub fn steps(ui: &mut Ui, names: &[String], now: Option<usize>) -> Option<usize> {
+    let (all, _) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::hover());
+    let all = all.shrink2(vec2(6.0, 2.0));
+    let p = ui.painter().clone();
+    p.rect_filled(all, 9.0, Color32::from_white_alpha(14));
+    let wide = all.width() / names.len().max(1) as f32;
+    let mut picked = None;
+    for (i, n) in names.iter().enumerate() {
+        let r = Rect::from_min_size(all.min + vec2(i as f32 * wide, 0.0), vec2(wide, all.height()));
+        let resp = ui.interact(r, ui.scope_id().with(("step", n)), Sense::click());
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, now == Some(i), n));
+        let t = lift(ui, &resp, keys(ui));
+        if now == Some(i) {
+            p.rect_filled(r.shrink(3.0), 7.0, Color32::from_white_alpha(235));
+        } else {
+            p.rect_filled(r.shrink(3.0), 7.0, Color32::from_white_alpha((22.0 * t) as u8));
+        }
+        let ink = if now == Some(i) { theme::INK } else { mix(theme::SOFT, theme::TEXT, t) };
+        p.text(r.center(), Align2::CENTER_CENTER, n, theme::strong(13.0), ink);
+        if resp.clicked() {
+            picked = Some(i);
+        }
+    }
+    picked
+}
+
+/// A value with a button on either side of it. Returns which way it was pressed.
+pub fn nudge(ui: &mut Ui, text: &str, value: &str) -> f64 {
+    let r = next_line(ui);
+    let p = ui.painter().clone();
+    p.text(pos2(r.left() + 14.0, r.center().y), Align2::LEFT_CENTER, text, theme::body(14.5), theme::SOFT);
+    let mut way = 0.0;
+    for (x, sign, by) in [(r.right() - 20.0, "+", 1.0), (r.right() - 108.0, "\u{2212}", -1.0)] {
+        let b = Rect::from_center_size(pos2(x, r.center().y), vec2(28.0, 28.0));
+        let resp = ui.interact(b, ui.scope_id().with(("nudge", text, sign)), Sense::click());
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{text} {sign}")));
+        let t = lift(ui, &resp, keys(ui));
+        p.circle_filled(b.center(), 14.0, Color32::from_white_alpha(16 + (26.0 * t) as u8));
+        p.text(b.center() - vec2(0.0, 0.5), Align2::CENTER_CENTER, sign, theme::strong(16.0), theme::TEXT);
+        if resp.clicked() {
+            way = by;
+        }
+    }
+    p.text(pos2(r.right() - 64.0, r.center().y), Align2::CENTER_CENTER, value, theme::strong(13.5), theme::TEXT);
+    way
 }
 
 /// A line between two parts of a menu.

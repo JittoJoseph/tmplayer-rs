@@ -4,6 +4,8 @@ use egui::{Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId,
 
 pub const BACK: Color32 = Color32::from_rgb(11, 11, 14);
 pub const PANEL: Color32 = Color32::from_rgb(27, 27, 33);
+/// What menus lie on.
+pub const SURFACE: Color32 = Color32::from_rgb(29, 29, 32);
 pub const RAISED: Color32 = Color32::from_rgb(42, 42, 50);
 pub const LINE: Color32 = Color32::from_rgb(48, 48, 56);
 pub const TEXT: Color32 = Color32::from_rgb(244, 244, 247);
