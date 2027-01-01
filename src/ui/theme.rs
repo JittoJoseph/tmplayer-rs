@@ -45,6 +45,7 @@ pub mod icon {
     pub const ADD: &str = "\u{E710}";
     pub const INFO: &str = "\u{E946}";
     pub const BROWSE: &str = "\u{F0E2}";
+    pub const EPISODES: &str = "\u{E7C4}";
     pub const LIST: &str = "\u{E8FD}";
     pub const STARRED: &str = "\u{E735}";
     pub const LEFT: &str = "\u{E76B}";

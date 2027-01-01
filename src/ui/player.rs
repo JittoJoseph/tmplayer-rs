@@ -39,6 +39,8 @@ enum Menu {
     More,
     Speed,
     Cast,
+    /// Drawn by the screens, which know the series.
+    Episodes,
 }
 
 pub struct Player {
@@ -76,6 +78,10 @@ pub struct Player {
     stats: bool,
     /// Keeps the controls up, for the benchmark.
     pub pinned: bool,
+    /// It is an episode of a series.
+    pub series: bool,
+    /// The episodes were asked for with the keys.
+    call: bool,
     /// What mpv opened it by, for the pictures over the seek bar, which start with the first look.
     address: String,
     peek: Option<Peek>,
@@ -160,6 +166,8 @@ impl Player {
             shown: true,
             stats: false,
             pinned: false,
+            series: false,
+            call: false,
             address: url.into(),
             peek: None,
         }
@@ -322,6 +330,27 @@ impl Player {
         });
     }
 
+    /// The button the episodes opened from, while they are open.
+    pub fn episodes(&self) -> Option<Rect> {
+        self.menu.filter(|(m, _)| *m == Menu::Episodes).map(|(_, by)| by)
+    }
+
+    pub fn coming_up(&self) -> Option<Arc<Video>> {
+        self.next.as_ref().map(|(v, _)| v.clone())
+    }
+
+    /// Other words for what plays and for what comes after it.
+    pub fn rename(&mut self, now: (String, String), then: Option<(String, String)>) {
+        self.heading = now;
+        if let (Some((_, h)), Some(to)) = (&mut self.next, then) {
+            *h = to;
+        }
+    }
+
+    pub fn close_menu(&mut self) {
+        self.menu = None;
+    }
+
     pub fn queue(&self) -> Vec<Arc<Video>> {
         self.queue.clone()
     }
@@ -398,6 +427,10 @@ impl Player {
         });
         for (key, with) in pressed {
             match key {
+                Key::E if self.episodes().is_some() => self.menu = None,
+                Key::E => self.call = self.series,
+                // These go about in the episodes while they are open.
+                Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown | Key::Home if self.episodes().is_some() => {}
                 Key::Space | Key::K => mpv.command(&["cycle", "pause"]),
                 Key::ArrowLeft => self.seek_by(mpv, s, if with.shift { -60.0 } else { -10.0 }),
                 Key::ArrowRight => self.seek_by(mpv, s, if with.shift { 60.0 } else { 10.0 }),
@@ -491,7 +524,7 @@ impl Player {
         let inside = ui.input(|i| i.pointer.has_pointer());
         let fresh = now - self.moved < HIDE_AFTER && inside || self.pinned;
         let coming = self.coming(&s);
-        let bars = fresh || s.paused && s.loaded || self.menu.is_some() || self.scrub.is_some() || self.failed.is_some() || !s.loaded;
+        let bars = fresh || s.paused && s.loaded || self.menu.is_some() || self.call || self.scrub.is_some() || self.failed.is_some() || !s.loaded;
         if bars != self.shown {
             self.shown = bars;
             // Subtitles step up out of the controls' way.
@@ -667,20 +700,20 @@ impl Player {
             ask = Some(Ask::ToggleFullscreen);
         }
         let sounds = s.tracks.iter().filter(|t| t.kind == "audio").count();
-        for (menu, i, tip) in [(Menu::More, icon::MORE, "More"), (Menu::Subtitles, icon::CAPTIONS, "Subtitles (S)"), (Menu::Audio, icon::AUDIO, "Sound track (A)")] {
+        for (menu, i, tip) in [(Menu::More, icon::MORE, "More"), (Menu::Subtitles, icon::CAPTIONS, "Subtitles (S)"), (Menu::Audio, icon::AUDIO, "Sound track (A)"), (Menu::Episodes, icon::EPISODES, "Episodes (E)")] {
             // A file of one's own without subtitles has nothing to choose here.
             let none = self.video.message == 0 && !s.tracks.iter().any(|t| t.kind == "sub");
-            if menu == Menu::Audio && sounds < 2 || menu == Menu::Subtitles && none {
+            if menu == Menu::Audio && sounds < 2 || menu == Menu::Subtitles && none || menu == Menu::Episodes && !self.series {
                 continue;
             }
             x -= 48.0;
-            let r = button(ui, pos2(x, y), i, 20.0, tip, s.loaded);
-            if r.clicked() {
+            let r = button(ui, pos2(x, y), i, 20.0, tip, s.loaded || menu == Menu::Episodes);
+            if r.clicked() || menu == Menu::Episodes && std::mem::take(&mut self.call) {
                 let same = self.menu.is_some_and(|(_, by)| by == r.rect);
                 self.menu = (!same).then_some((menu, r.rect));
             }
         }
-        if let Some((menu, by)) = self.menu {
+        if let Some((menu, by)) = self.menu.filter(|(m, _)| *m != Menu::Episodes) {
             self.menu(ui, core, mpv, s, menu, by, full);
         }
         ask
@@ -939,6 +972,7 @@ impl Player {
                         }
                         ui.add_space(4.0);
                     }
+                    Menu::Episodes => {}
                 });
             });
         });

@@ -328,6 +328,7 @@ fn shortcuts(ui: &Ui, rows: &mut Rows) {
                 ("A", "Next sound track"),
                 ("[  ]", "Slower, faster"),
                 ("N, P", "Next, previous video"),
+                ("E", "Episodes of the series"),
                 ("I", "Playback details"),
                 ("Drop a file", "Add subtitles"),
             ],

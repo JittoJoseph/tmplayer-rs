@@ -1,6 +1,7 @@
 //! Every screen but the player's. The pages are in files of their own; here are what they share:
 //! the frame around them, the cards, the rows and the way from one page to another.
 
+mod episodes;
 mod home;
 mod library;
 mod parts;
@@ -73,6 +74,7 @@ pub struct Screens {
     rows: HashMap<String, (f32, f32)>,
     home: home::State,
     seasons: HashMap<String, u32>,
+    guide: episodes::Guide,
     clips: bool,
     ground: [f32; 3],
     tint: Color32,
@@ -196,6 +198,7 @@ impl Screens {
             rows: HashMap::new(),
             home: home::State::default(),
             seasons: HashMap::new(),
+            guide: Default::default(),
             clips: false,
             ground: [theme::BACK.r() as f32, theme::BACK.g() as f32, theme::BACK.b() as f32],
             tint: theme::BACK,
@@ -289,7 +292,10 @@ impl Screens {
                             let h = self.heading(&n);
                             (n, h)
                         });
-                        self.player = Some(Player::open(&core, mpv, *v, queue, heading, next, want));
+                        let series = self.names.of(&v).show();
+                        let mut p = Player::open(&core, mpv, *v, queue, heading, next, want);
+                        p.series = series;
+                        self.player = Some(p);
                     }
                 }
                 Note::Problem(t) => {
@@ -309,12 +315,23 @@ impl Screens {
             if !p.ready(mpv) {
                 self.curtain(ui, p.since(), false);
             }
+            if p.series {
+                // The names of the episodes may only get here while it plays.
+                let now = self.heading(&p.video);
+                let then = p.coming_up().map(|v| self.heading(&v));
+                p.rename(now, then);
+            }
             let (ask, drawn) = p.show(ui, &core, mpv, fullscreen);
             out.video = true;
             out.visible = drawn;
             buttons &= p.controls();
+            let other = if matches!(ask, Ask::Nothing) { self.guide(ui, &mut p) } else { None };
             let queue = p.queue();
             self.player = Some(p);
+            if let Some((v, queue)) = other {
+                self.close(mpv);
+                self.play(&v, queue);
+            }
             match ask {
                 Ask::Nothing => {}
                 Ask::ToggleFullscreen => out.toggle_fullscreen = true,
@@ -490,6 +507,24 @@ impl Screens {
             self.learn(&Arc::new(Title { key: key.clone(), name: n.clone(), items: vec![Item { video: v.clone(), name: n }] }));
         }
         self.known.get(&key).cloned()
+    }
+
+    /// A title with its episodes and copies further back than Home goes, and whether more of them
+    /// are on their way.
+    fn gathered(&mut self, key: &str) -> Option<(Arc<Title>, bool)> {
+        let t = self.known.get(key).cloned()?;
+        let feed = FeedKey::Everywhere(t.name.title.clone());
+        let (found, loading, done) = match self.core.model().feed(&feed) {
+            Some(x) => (x.videos().to_vec(), x.loading(), x.done()),
+            None => (vec![], false, false),
+        };
+        if !loading && !done && found.len() < 1000 {
+            self.core.more(&feed);
+        }
+        if !found.is_empty() {
+            self.shelf(&feed, &found);
+        }
+        Some((self.known.get(key).cloned().unwrap_or(t), loading || !done))
     }
 
     /// The latest videos of every chat, more of them coming in as they load.
@@ -1131,6 +1166,19 @@ impl Screens {
         ui.painter().galley(pos2(r.left() + 12.0, r.bottom() - 16.0 - g.size().y), g, theme::TEXT);
     }
 
+    /// The picture of a video: a still from TMDB, or else Telegram's own, or else a mark.
+    fn still(&mut self, ui: &Ui, r: Rect, art: &str, size: &'static str, thumb: &Picture, round: CornerRadius) {
+        if let Some((tex, _)) = self.images.web(art, size) {
+            parts::cover(ui, r, &tex, round, Color32::WHITE);
+        } else if let Some((tex, sharp)) = self.images.get(&self.core, thumb) {
+            parts::cover(ui, r, &tex, round, if sharp { Color32::WHITE } else { Color32::from_gray(165) });
+        } else if art.is_empty() {
+            ui.painter().text(r.center(), Align2::CENTER_CENTER, icon::PLAY, theme::icons(r.height().min(104.0) * 0.25), Color32::from_white_alpha(60));
+        } else {
+            hole(ui, r);
+        }
+    }
+
     /// A wide card: a picture, and what it is called under it or on it.
     #[allow(clippy::too_many_arguments)]
     fn wide(&mut self, ui: &mut Ui, r: Rect, id: egui::Id, art: &str, size: &'static str, thumb: &Picture, label: Label, place: f32, corner: &str) -> Response {
@@ -1143,15 +1191,7 @@ impl Screens {
         let up = lift(ui, &resp, self.keys);
         let big = raised(ui, pic, up);
         ui.painter().rect_filled(big, theme::ROUND, theme::PANEL);
-        if let Some((tex, _)) = self.images.web(art, size) {
-            parts::cover(ui, big, &tex, theme::ROUND, Color32::WHITE);
-        } else if let Some((tex, sharp)) = self.images.get(&self.core, thumb) {
-            parts::cover(ui, big, &tex, theme::ROUND, if sharp { Color32::WHITE } else { Color32::from_gray(165) });
-        } else if art.is_empty() {
-            ui.painter().text(big.center(), Align2::CENTER_CENTER, icon::PLAY, theme::icons(26.0), Color32::from_white_alpha(60));
-        } else {
-            hole(ui, big);
-        }
+        self.still(ui, big, art, size, thumb, theme::ROUND);
         ring(ui, big, up);
         let p = ui.painter().clone();
         if up > 0.01 {

@@ -4,25 +4,11 @@ use super::*;
 
 impl Screens {
     pub(super) fn title_page(&mut self, ui: &mut Ui, f: &mut Flow, key: &str) {
-        let Some(mut t) = self.known.get(key).cloned() else {
+        let Some((t, loading)) = self.gathered(key) else {
             f.y = TOP + 60.0;
             ui.painter().text(f.at(f.gutter), Align2::LEFT_TOP, "This title is not in your chats any more.", theme::body(16.0), theme::SOFT);
             return;
         };
-        // Its other episodes and copies may be further back than Home goes.
-        let feed = FeedKey::Everywhere(t.name.title.clone());
-        let (found, loading, done) = match self.core.model().feed(&feed) {
-            Some(x) => (x.videos().to_vec(), x.loading(), x.done()),
-            None => (vec![], false, false),
-        };
-        if !loading && !done && found.len() < 1000 {
-            self.core.more(&feed);
-        }
-        if !found.is_empty() {
-            self.shelf(&feed, &found);
-            t = self.known.get(key).cloned().unwrap_or(t);
-        }
-
         let work = self.work(&t.name).here();
         let details = work.as_ref().and_then(|w| self.meta.details(w).here());
         let name = work.as_ref().map_or_else(|| t.name.title.clone(), |w| w.title.clone());
@@ -113,7 +99,7 @@ impl Screens {
         f.y = base;
 
         if t.show() {
-            self.episodes(ui, f, &t, work.as_deref(), &next, loading || !done);
+            self.episodes(ui, f, &t, work.as_deref(), &next, loading);
         }
         if let Some(d) = details.as_ref().filter(|d| !d.cast.is_empty()) {
             self.cast(ui, f, d, &t.key);
@@ -136,7 +122,7 @@ impl Screens {
         let seasons: Vec<u32> = all.keys().map(|k| k.0).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
         let first = next.name.season.unwrap_or(1);
         let season = self.seasons.get(&t.key).copied().filter(|s| seasons.contains(s)).unwrap_or(first);
-        let names: Vec<String> = seasons.iter().map(|s| if *s == 0 { "Specials".into() } else { format!("Season {s}") }).collect();
+        let names: Vec<String> = seasons.iter().map(|s| super::episodes::season_name(*s)).collect();
         let now = seasons.iter().position(|s| *s == season).unwrap_or(0);
         let high = if names.len() > 1 {
             // Its words begin where everything else does.

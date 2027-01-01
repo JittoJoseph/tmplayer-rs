@@ -30,6 +30,8 @@ the top does that at once. Updates are signed, and one that does not start is ta
 - Streams from Telegram while it downloads, seeks anywhere, and continues where you stopped.
 - Shows a picture of the place under the pointer on the seek bar, also while it still streams.
 - Goes on to the next episode, and offers to skip an intro that is marked as a chapter.
+- Opens the episodes of a series over the video (the button beside the sound track, or E): a season at
+  a time, with what was seen and how much of the rest is left.
 - Plays with [mpv](https://mpv.io): hardware decoding, HDR tone mapping, ASS subtitles, several sound tracks.
 - Keeps streamed videos up to a limit (2 GB to start with) and deletes the oldest past it.
 - Saves a video to a folder of yours when you ask: right-click it, or More while it plays.
