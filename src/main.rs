@@ -3,6 +3,8 @@
 #![allow(dead_code, unused_imports)]
 
 mod gfx;
+mod media;
 mod mpv;
+mod td;
 
 fn main() {}
