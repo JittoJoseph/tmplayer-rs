@@ -1,0 +1,100 @@
+# How it is put together
+
+## Why the picture stays smooth
+
+The Kotlin app copies every frame from the graphics chip to memory and back, then draws it in the
+same pass as its buttons. At 3840x2160 one frame is 33 MB, so the cost grows with the window.
+
+Here the window is a [DirectComposition](https://learn.microsoft.com/en-us/windows/win32/directcomp/directcomposition-portal) tree of two layers:
+
+```
+window (no surface of its own)
+ +- video   mpv's own swap chain, drawn by mpv's thread at the video's pace
+ +- UI      ours, transparent, drawn only when something on it changes
+```
+
+- mpv runs with `d3d11-output-mode=composition` and hands over its swap chain. Frames are decoded
+  with D3D11VA and stay on the graphics chip. Nothing of ours runs per frame.
+- When the controls hide, the UI layer leaves the tree.
+- On a resize, a move to another screen or a switch to fullscreen, mpv gets the new size at once.
+  Until its next frame is that large, the layer is stretched to fit, so the edge never shows.
+- mpv is told the refresh rate of the screen the window is on.
+
+## The parts
+
+| File | What it is |
+|---|---|
+| `app.rs` | The window and its event loop. The only place where the parts meet. |
+| `gfx.rs` | Direct3D 11, the two layers, and the painter for the UI's triangles. |
+| `mpv.rs` | libmpv, loaded at run time. Properties are observed into a `State`; nothing is asked for. |
+| `stream.rs` | The `tg://` protocol: mpv reads a file TDLib is still downloading. |
+| `td.rs` | TDLib's JSON interface: one receiving thread, answers matched by id. |
+| `core.rs` | Everything Telegram: sign in, chats, lists, downloads, the cache. No UI in it. |
+| `store.rs` | Settings and history in one JSON file, written whole and renamed into place. |
+| `media.rs` | A Telegram message into a video, with every field checked. |
+| `names.rs` | A file name or caption into a title, a year, a season and an episode. |
+| `shelf.rs` | Videos into titles: copies together, episodes in order, what to play next. |
+| `rows.rs` | Titles into rows: genres, languages, ratings, and what was watched. No UI in it. |
+| `web.rs` | HTTPS with limits on size and time, and plain HTTP for devices in the house only. |
+| `meta.rs` | TMDB: posters, descriptions, episodes and cast, kept on disk. |
+| `subs.rs` | OpenSubtitles: what there is for a video, and one of them. |
+| `cast.rs` | DLNA: finds televisions, steers one, and serves it the video from `stream.rs`. |
+| `images.rs` | Pictures, decoded off the UI thread, the least recently seen ones dropped. |
+| `ui/mod.rs` | The pages and the way between them, the top bar, rows and cards, keyboard focus. |
+| `ui/home.rs`, `title.rs`, `library.rs`, `settings.rs`, `player.rs` | One page each, or a few alike, in [egui](https://github.com/emilk/egui). |
+| `ui/parts.rs`, `theme.rs` | The pieces they are made of: colours, type, buttons, cards, fades. |
+| `bench.rs` | `--bench`: plays through both screens, in a window and fullscreen, and counts. |
+
+## Threads
+
+The UI thread never waits for anything. mpv has its own threads. TDLib has one that receives. mpv's
+reader blocks in `stream.rs` on a condition that TDLib's file updates signal. Each of them wakes the
+window with one event, however much happened.
+
+## Streaming
+
+`Stream` keeps TDLib downloading from where mpv reads, far enough for 3 minutes of playback and
+within 48 to 512 MB, and moves the download when the viewer jumps. A file id is only good for one
+run of TDLib, so a video is always fetched again by chat and message before it plays.
+
+A file that TDLib counts on can be gone, emptied by hand or by the other app. The reader then asks
+for it again, which makes TDLib look for itself and start over.
+
+## Titles and artwork
+
+Everything is read from names: Telegram has no titles. `names.rs` only calls something a title when
+there is good reason to, such as a year, a season or a quality; the rest stay clips, with the
+picture Telegram has. `meta.rs` then looks the title up and takes an answer only when name and year
+agree, since a wrong poster is worse than none.
+
+## Getting around with the keys
+
+egui moves the focus to what lies within a quarter circle of it. On a page of rows there may be
+nothing there, so up and down are worked out here: the nearest row, then what is closest in it.
+Left and right stay within a row. The view follows whatever the keys arrive at.
+
+## Casting
+
+The television is told an address on this PC, which only its own IP may open and which holds a
+random part. What devices say of themselves is not trusted: a description and a control address
+must be on the machine that answered, and that must be in a private network.
+
+## The session
+
+With TMPlayer on the PC, its TDLib database is used in place, after one copy is put aside in
+`%LOCALAPPDATA%\TMPlayer-rs\session-before-first-use`. TDLib locks it, so only one of the two apps
+can be open; the second says so. History of the other app is read once and never written.
+
+## Where the ideas came from
+
+- [Immersive lists](https://developer.android.com/design/ui/tv/guides/components/immersive-list) and
+  [layouts](https://developer.android.com/design/ui/tv/guides/styles/layouts) for Android TV
+- [Designing for tvOS](https://developer.apple.com/design/human-interface-guidelines/designing-for-tvos)
+  and its [lockups](https://developer.apple.com/design/human-interface-guidelines/lockups), Apple
+- [mpv's manual](https://mpv.io/manual/stable/): composition output, `display-swapchain`, `video-sync`
+- [mpv discussion 17124](https://github.com/mpv-player/mpv/discussions/17124): embedding through a swap chain
+- [Composition swap chains](https://learn.microsoft.com/en-us/windows/win32/comp_swapchain/comp-swapchain)
+  and [multiplane overlays](https://learn.microsoft.com/en-us/windows-hardware/drivers/display/multiplane-overlay-support), Microsoft
+- [TDLib `downloadFile`](https://core.telegram.org/tdlib/docs/classtd_1_1td__api_1_1download_file.html): offsets and priorities
+- [Nami](https://github.com/subdiox/nami), [Mio](https://github.com/AobaRino/Mio) and
+  [coaxn](https://github.com/jonocairns/coaxn): players with mpv under a separate UI
