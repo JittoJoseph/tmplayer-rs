@@ -534,6 +534,7 @@ mod tests {
     use super::*;
     use std::io::{Seek, SeekFrom, Write};
     use std::path::PathBuf;
+    use std::sync::Weak;
 
     fn byte(i: u64) -> u8 {
         (i * 31 % 251) as u8
@@ -541,7 +542,8 @@ mod tests {
 
     /// A Telegram that downloads in steps, on its own thread, into a real file.
     struct Fake {
-        hub: Arc<Hub>,
+        /// Weak, because the hub holds this: otherwise neither goes, and the file stays for good.
+        hub: Weak<Hub>,
         path: PathBuf,
         size: u64,
         asks: Mutex<Vec<(u64, u64)>>,
@@ -554,7 +556,7 @@ mod tests {
             let path = std::env::temp_dir().join(format!("tmplayer-test-{}-{name}", std::process::id()));
             File::create(&path).unwrap().set_len(size).unwrap();
             let hub = Arc::new(Hub::default());
-            let fake = Arc::new(Fake { hub: hub.clone(), path, size, asks: Default::default(), job: Default::default(), refuse });
+            let fake = Arc::new(Fake { hub: Arc::downgrade(&hub), path, size, asks: Default::default(), job: Default::default(), refuse });
             hub.connect(fake.clone());
             hub.absorb(&fake.file(0, 0, false));
             (hub, fake)
@@ -568,6 +570,9 @@ mod tests {
 
     impl Drop for Fake {
         fn drop(&mut self) {
+            // With the job locked, so a download that is only starting does not bring it back.
+            let mut job = self.job.lock();
+            *job += 1;
             let _ = std::fs::remove_file(&self.path);
         }
     }
@@ -586,7 +591,13 @@ mod tests {
             let (hub, job, path) = (self.hub.clone(), self.job.clone(), self.path.clone());
             let updates: Vec<Value> = (1..=8).map(|i| self.file(offset, limit * i / 8, i < 8)).collect();
             std::thread::spawn(move || {
-                let mut f = File::options().write(true).create(true).truncate(false).open(path).unwrap();
+                let mut f = {
+                    let now = job.lock();
+                    if *now != mine {
+                        return;
+                    }
+                    File::options().write(true).create(true).truncate(false).open(path).unwrap()
+                };
                 for (i, update) in updates.iter().enumerate() {
                     std::thread::sleep(Duration::from_millis(3));
                     if *job.lock() != mine {
@@ -595,6 +606,7 @@ mod tests {
                     let (a, b) = (offset + limit * i as u64 / 8, offset + limit * (i as u64 + 1) / 8);
                     f.seek(SeekFrom::Start(a)).unwrap();
                     f.write_all(&(a..b).map(byte).collect::<Vec<_>>()).unwrap();
+                    let Some(hub) = hub.upgrade() else { return };
                     hub.absorb(update);
                 }
             });
@@ -661,7 +673,10 @@ mod tests {
         let s = Stream::open(&hub, 7, 7200, false).unwrap();
         std::thread::scope(|t| {
             t.spawn(|| s.read(&mut [0; 16]));
-            std::thread::sleep(Duration::from_millis(50));
+            let begun = Instant::now();
+            while fake.asks.lock().is_empty() && begun.elapsed() < Duration::from_secs(20) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
             s.cancel();
         });
         assert_eq!(fake.asks.lock()[0], (0, AHEAD_MIN));
@@ -702,18 +717,25 @@ mod tests {
 
     #[test]
     fn a_look_elsewhere_borrows_the_download_and_gives_it_back() {
+        // Not much beyond the reserve: Windows fills what is skipped with zeros, which takes
+        // longer than a look may when the disk is busy.
+        let far = AHEAD_MIN + 16 * MB;
         let (hub, fake) = Fake::new("aside", 200 * MB, false);
         let main = Stream::open(&hub, 7, 7200, false).unwrap();
         read_exactly(&main, 1000);
         let aside = Stream::open(&hub, 7, 7200, true).unwrap();
         hub.look();
-        aside.seek((150 * MB) as i64);
+        aside.seek(far as i64);
         // Nothing is fetched for a place the pointer only passed.
         std::thread::scope(|t| {
             let r = t.spawn(|| aside.read(&mut [0; 16]));
             std::thread::sleep(Duration::from_millis(30));
-            assert!(fake.asks.lock().iter().all(|a| a.0 < 150 * MB));
-            hub.look();
+            assert!(fake.asks.lock().iter().all(|a| a.0 < far));
+            // Again and again: on a busy PC the read may only begin after the first.
+            while !r.is_finished() {
+                hub.look();
+                std::thread::sleep(Duration::from_millis(5));
+            }
             assert_eq!(r.join().unwrap(), -1, "and the next place ends the wait for it");
         });
         // With enough in reserve it is, and after that the download goes on where it was.
@@ -722,8 +744,11 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         hub.look_in_earnest();
-        assert_eq!(read_exactly(&aside, 1000), (150 * MB..150 * MB + 1000).map(byte).collect::<Vec<_>>());
-        assert!(fake.asks.lock().contains(&(150 * MB, LOOK)));
+        // A busy disk can take longer than a look may. The app looks again then, and so does this.
+        while aside.read(&mut [0; 16]) < 0 && from.elapsed() < Duration::from_secs(30) {}
+        aside.seek(far as i64);
+        assert_eq!(read_exactly(&aside, 1000), (far..far + 1000).map(byte).collect::<Vec<_>>());
+        assert!(fake.asks.lock().contains(&(far, LOOK)));
         main.seek((AHEAD_MIN * 3 / 4) as i64);
         read_exactly(&main, 1000);
         let asked = fake.asks.lock().len();
