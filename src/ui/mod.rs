@@ -137,7 +137,14 @@ pub struct Drawn {
 
 /// How many of the latest videos Home is made from. Browse asks for more at its end.
 const LIBRARY: usize = 1000;
-const TOP: f32 = 64.0;
+const TOP: f32 = 68.0;
+/// The middle of the bar.
+const BAR: f32 = 32.0;
+
+/// What stays free at either side of a page.
+fn gutter(width: f32) -> f32 {
+    (width * 0.045).clamp(24.0, 84.0)
+}
 
 fn key_for_art(core: &Core) -> String {
     let own = core.store.get().settings.tmdb_key.trim().to_string();
@@ -712,7 +719,7 @@ impl Screens {
             if let Some(r) = self.came.filter(|id| !self.bar.contains(id)).and_then(|id| ui.ctx().viewport(|v| v.prev_pass.widgets.get(id).map(|w| w.rect))) {
                 ui.scroll_to_rect(r.expand2(vec2(0.0, 90.0)), None);
             }
-            let mut f = Flow { origin, width: full.width(), gutter: (full.width() * 0.045).clamp(24.0, 84.0), y: 0.0, screen: full, ground };
+            let mut f = Flow { origin, width: full.width(), gutter: gutter(full.width()), y: 0.0, screen: full, ground };
             match &page {
                 Page::Home => self.home(ui, &mut f),
                 Page::Browse => self.browse(ui, &mut f),
@@ -730,8 +737,7 @@ impl Screens {
         if self.pages.last() != Some(&page) {
             ui.ctx().request_repaint();
         }
-        self.nav(ui, out, &page, scrolled);
-        self.update_button(ui, fullscreen);
+        self.nav(ui, out, &page, scrolled, fullscreen);
         let all = focusable(ui);
         self.bar = all.iter().skip(stops.len()).map(|s| s.0).collect();
         self.up_and_down(ui, &stops, &all);
@@ -757,13 +763,17 @@ impl Screens {
         }
     }
 
-    /// The way around: a bar of glass floating over the top of the page.
-    fn nav(&mut self, ui: &mut Ui, out: &mut Drawn, page: &Page, scrolled: f32) {
+    /// The way around: a few words over the artwork, and at the other end what is needed seldom.
+    fn nav(&mut self, ui: &mut Ui, out: &mut Drawn, page: &Page, scrolled: f32, fullscreen: bool) {
         let full = ui.max_rect();
+        let gutter = gutter(full.width());
         let strip = Rect::from_min_size(full.min, vec2(full.width(), TOP));
-        let dark = (scrolled / 160.0).clamp(0.0, 1.0);
+        // What is under the words darkens, and more so once the page moves under them.
+        let dark = (scrolled / 120.0).clamp(0.0, 1.0);
+        let ground = Color32::from_rgb(self.ground[0] as u8, self.ground[1] as u8, self.ground[2] as u8);
+        parts::fade(ui.painter(), Rect::from_min_size(full.min, vec2(full.width(), TOP + 36.0)), ground.gamma_multiply(0.62 + 0.36 * dark), Align2::CENTER_TOP);
         if dark > 0.0 {
-            parts::fade(ui.painter(), Rect::from_min_size(full.min, vec2(full.width(), TOP + 46.0)), Color32::from_rgb(self.ground[0] as u8, self.ground[1] as u8, self.ground[2] as u8).gamma_multiply(0.96 * dark), Align2::CENTER_TOP);
+            parts::fade(ui.painter(), Rect::from_min_size(full.min, vec2(full.width(), TOP + 36.0)), ground.gamma_multiply(0.9 * dark), Align2::CENTER_TOP);
         }
         let hold = ui.interact(strip, ui.scope_id().with("hold"), Sense::CLICK | Sense::DRAG);
         if hold.double_clicked() {
@@ -771,94 +781,85 @@ impl Screens {
         } else if hold.drag_started_by(egui::PointerButton::Primary) {
             out.window = Some(Move::Drag);
         }
-        let middle = full.top() + 36.0;
-        let wide = full.width() > 900.0;
-        let places = [
-            (Page::Home, icon::HOME, "Home"),
-            (Page::Browse, icon::BROWSE, "Browse"),
-            (Page::List, icon::LIST, "My List"),
-            (Page::Downloads, icon::DOWNLOAD, "Downloads"),
-            (Page::Search, icon::SEARCH, "Search"),
-            (Page::Settings, icon::SETTINGS, "Settings"),
-        ];
-        // The bar leads back from its own places already.
-        let inside = !places.iter().any(|(to, ..)| Some(to) == self.pages.last());
-        if inside && self.pages.len() > 1 && disc(ui, pos2(full.left() + 38.0, middle), 38.0, icon::BACK, "Back (Esc)", false, self.keys).clicked() {
-            self.back();
-        }
-        let p = ui.painter().clone();
-        let sizes: Vec<f32> = places
-            .iter()
-            .map(|(to, _, name)| {
-                let only_mark = !wide || matches!(to, Page::Search | Page::Settings);
-                if only_mark { 42.0 } else { p.layout_no_wrap((*name).into(), theme::strong(14.0), theme::TEXT).size().x + 32.0 }
-            })
-            .collect();
-        let bar = Rect::from_center_size(pos2(full.center().x, middle), vec2(sizes.iter().sum::<f32>() + 10.0, 46.0));
-        p.rect_filled(bar, 23.0, theme::glass(0.72 + 0.24 * dark));
-        p.rect_stroke(bar, 23.0, Stroke::new(1.0, Color32::from_white_alpha(22)), egui::StrokeKind::Inside);
+        let middle = full.top() + BAR;
         let at = match page {
-            Page::Chat(_) | Page::Chats => Page::Settings,
+            Page::Chat(_) | Page::Chats | Page::Downloads => Page::Settings,
             Page::Title(_) => self.pages.iter().rev().find(|p| !matches!(p, Page::Title(_) | Page::Chat(_))).cloned().unwrap_or(Page::Home),
             p => p.clone(),
         };
-        let mut x = bar.left() + 5.0;
-        for ((to, mark, name), w) in places.into_iter().zip(sizes) {
-            let r = Rect::from_min_size(pos2(x, bar.top() + 5.0), vec2(w, 36.0));
-            x += w;
-            let resp = ui.interact(r, ui.scope_id().with(("nav", name)), Sense::click());
-            let on = at == to;
+        // The words lead back from their own places already.
+        let inside = !matches!(page, Page::Home | Page::Browse | Page::List | Page::Search | Page::Settings);
+        let mut x = full.left() + gutter;
+        if inside && self.pages.len() > 1 {
+            // In the margin where there is one.
+            let room = gutter >= 52.0;
+            let c = if room { full.left() + gutter - 30.0 } else { x + 12.0 };
+            if disc(ui, pos2(c, middle), 36.0, icon::BACK, "Back (Esc)", false, self.keys).clicked() {
+                self.back();
+            }
+            x += if room { 0.0 } else { 44.0 };
+        }
+        let p = ui.painter().clone();
+        let mut to = None;
+        for (place, name) in [(Page::Home, "Home"), (Page::Browse, "Browse"), (Page::List, "My List")] {
+            let g = p.layout_no_wrap(name.into(), theme::strong(16.0), Color32::PLACEHOLDER);
+            let r = Rect::from_min_size(pos2(x, middle - g.size().y / 2.0), g.size());
+            x += g.size().x + 30.0;
+            let resp = ui.interact(r.expand2(vec2(14.0, 12.0)), ui.scope_id().with(("nav", name)), Sense::click());
+            let on = at == place;
             resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, name));
-            let t = lift(ui, &resp, self.keys);
-            if on {
-                p.rect_filled(r, 18.0, Color32::from_gray(236));
-            } else if t > 0.0 {
-                p.rect_filled(r, 18.0, Color32::from_white_alpha((36.0 * t) as u8));
-            }
-            if self.keys && resp.has_focus() {
-                p.rect_stroke(r, 18.0, Stroke::new(2.0, Color32::WHITE), egui::StrokeKind::Outside);
-            }
-            let ink = if on { theme::INK } else { parts::mix(theme::SOFT, theme::TEXT, t) };
-            if w == 42.0 {
-                p.text(r.center(), Align2::CENTER_CENTER, mark, theme::icons(16.0), ink);
-                resp.clone().on_hover_text(name);
-            } else {
-                p.text(r.center(), Align2::CENTER_CENTER, name, theme::strong(14.0), ink);
-            }
+            let t = if on { 1.0 } else { lift(ui, &resp, self.keys) };
+            parts::halo(ui, &resp, r.expand2(vec2(9.0, 5.0)), 9.0);
+            p.galley(r.min, g, Color32::from_white_alpha(150 + (105.0 * t) as u8));
             if resp.clicked() {
-                // A place in the bar is a fresh start, not one more step.
-                self.pages.truncate(1);
-                self.go(to);
+                to = Some(place);
             }
         }
+        let mut x = full.right() - if fullscreen { gutter + 6.0 } else { 172.0 };
+        for (place, mark, name) in [(Page::Settings, icon::SETTINGS, "Settings"), (Page::Search, icon::SEARCH, "Search (/)")] {
+            let r = Rect::from_center_size(pos2(x, middle), vec2(38.0, 38.0));
+            x -= 44.0;
+            let resp = ui.interact(r, ui.scope_id().with(("nav", name)), Sense::click());
+            let on = at == place;
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, name));
+            let t = lift(ui, &resp, self.keys);
+            p.circle_filled(r.center(), 19.0, Color32::from_white_alpha(if on { 36 } else { (30.0 * t) as u8 }));
+            parts::halo(ui, &resp, r, 19.0);
+            p.text(r.center(), Align2::CENTER_CENTER, mark, theme::icons(17.0), Color32::from_white_alpha(if on { 255 } else { 180 + (75.0 * t) as u8 }));
+            if resp.on_hover_text(name).clicked() {
+                to = Some(place);
+            }
+        }
+        if let Some(to) = to {
+            // A place in the bar is a fresh start, not one more step.
+            self.pages.truncate(1);
+            self.go(to);
+        }
+        self.update_button(ui, x + 18.0);
     }
 
-    /// Beside the window's own buttons, and only when a new version is there to start.
-    fn update_button(&mut self, ui: &mut Ui, fullscreen: bool) {
+    /// Beside the icons, and only when a new version is there to start.
+    fn update_button(&mut self, ui: &mut Ui, right: f32) {
         let State::Ready(version) = self.updates.state() else { return };
         let full = ui.max_rect();
         let p = ui.painter().clone();
-        // Without its word where the bar would be in the way.
-        let g = p.layout_no_wrap(if full.width() > 1060.0 { "Update" } else { "" }.into(), theme::strong(13.5), theme::INK);
-        let w = if g.size().x > 1.0 { g.size().x + 48.0 } else { 34.0 };
-        let right = full.right() - if fullscreen { 24.0 } else { 148.0 };
-        let r = Rect::from_min_size(pos2(right - w, full.top() + 8.0), vec2(w, 32.0));
+        let g = p.layout_no_wrap(if full.width() > 720.0 { "Update" } else { "" }.into(), theme::strong(13.5), theme::INK);
+        let w = if g.size().x > 1.0 { g.size().x + 46.0 } else { 34.0 };
+        let r = Rect::from_min_size(pos2(right - w - 6.0, full.top() + BAR - 16.0), vec2(w, 32.0));
         let resp = ui.interact(r, ui.scope_id().with("update"), Sense::click());
         let tip = format!("Restart as TMPlayer {version}");
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &tip));
         let t = lift(ui, &resp, self.keys);
-        p.rect_filled(r.expand(t), 16.0 + t, parts::mix(theme::ACCENT, Color32::WHITE, 0.35 * t));
-        if self.keys && resp.has_focus() {
-            p.rect_stroke(r.expand(3.0), 19.0, Stroke::new(2.0, Color32::WHITE), egui::StrokeKind::Outside);
-        }
+        p.rect_filled(r, 16.0, parts::mix(theme::ACCENT, Color32::WHITE, 0.35 * t));
+        parts::halo(ui, &resp, r, 16.0);
         p.text(pos2(r.left() + 17.0, r.center().y), Align2::CENTER_CENTER, icon::REFRESH, theme::icons(13.0), theme::INK);
-        p.galley(pos2(r.left() + 32.0, r.center().y - g.size().y / 2.0), g, theme::INK);
+        p.galley(pos2(r.left() + 31.0, r.center().y - g.size().y / 2.0), g, theme::INK);
         self.restart |= resp.on_hover_text(tip).clicked();
     }
 
     fn window_buttons(&mut self, ui: &mut Ui, out: &mut Drawn, maximised: bool) {
         let full = ui.max_rect();
-        let middle = full.top() + 24.0;
+        let middle = full.top() + BAR;
         let mut x = full.right() - 30.0;
         for (what, mark, tip) in [
             (Move::Close, icon::SHUT, "Close"),

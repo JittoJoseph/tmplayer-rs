@@ -23,7 +23,6 @@ pub fn glass(strength: f32) -> Color32 {
 }
 
 pub mod icon {
-    pub const HOME: &str = "\u{E80F}";
     pub const SEARCH: &str = "\u{E721}";
     pub const DOWNLOAD: &str = "\u{E896}";
     pub const SETTINGS: &str = "\u{E713}";
