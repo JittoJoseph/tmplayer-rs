@@ -251,16 +251,16 @@ impl Screens {
     pub(super) fn downloads(&mut self, ui: &mut Ui, f: &mut Flow) {
         let core = self.core.clone();
         let folder = core.download_folder();
-        f.y = TOP + 30.0;
+        self.page_name(ui, f, "Saved videos");
         let keys = self.keys;
         let mut list = core.store.get().downloads.clone();
         list.sort_by_key(|d| std::cmp::Reverse(d.added));
         if list.is_empty() {
-            return self.blank(ui, f, icon::DOWNLOAD, "No downloads yet", "Save a title from its page to watch it offline.");
+            return self.blank(ui, f, icon::DOWNLOAD, "Nothing saved yet", "Right-click a title, or press More while it plays, to save it on this PC.");
         }
         for d in &list {
             let wide = f.inner().min(920.0);
-            let r = Rect::from_min_size(f.at((f.width - wide) / 2.0), vec2(wide, 92.0));
+            let r = Rect::from_min_size(f.at(f.gutter - 10.0), vec2(wide, 92.0));
             f.y += 100.0;
             if !r.intersects(f.screen) {
                 continue;
@@ -326,7 +326,7 @@ impl Screens {
             }
         }
         f.y += 16.0;
-        let r = parts::pill(ui, f.at((f.width - f.inner().min(920.0)) / 2.0), icon::FOLDER, "Open the folder", false, keys);
+        let r = parts::pill(ui, f.at(f.gutter), icon::FOLDER, "Open the folder", false, keys);
         if r.on_hover_text(folder.to_string_lossy()).clicked() {
             reveal(&folder, false);
         }

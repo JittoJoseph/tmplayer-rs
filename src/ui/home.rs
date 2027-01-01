@@ -308,7 +308,7 @@ impl Screens {
     /// Wide pictures over each other at the top of a page, melting into it at the foot and on the
     /// side where the words are.
     pub(super) fn scene(&mut self, ui: &mut Ui, f: &Flow, art: &[(&str, f32)], base: f32) {
-        let full = Rect::from_min_size(f.origin, vec2(f.width, (f.width * 9.0 / 16.0).min(base * 1.22).max(base)));
+        let full = Rect::from_min_size(f.origin, vec2(f.width, parts::whole(ui, (f.width * 9.0 / 16.0).min(base * 1.22).max(base))));
         if !full.intersects(f.screen) {
             return;
         }
