@@ -21,6 +21,7 @@ use crate::gfx::Gfx;
 use crate::mpv::Mpv;
 use crate::store::Settings;
 use crate::ui::{theme, Move, Screens};
+use crate::update::Updates;
 
 /// Something changed on another thread. One is in the queue at most, however much there is.
 #[derive(Clone)]
@@ -53,6 +54,7 @@ struct Live {
     monitor: Option<String>,
     awake: bool,
     leaving: bool,
+    again: bool,
     normal: Option<(i32, i32, u32, u32)>,
 }
 
@@ -62,6 +64,8 @@ struct App {
     bench: Option<Bench>,
     live: Option<Live>,
     error: Option<String>,
+    /// Starts again once it has ended, as the version that is ready.
+    again: bool,
 }
 
 #[derive(Default)]
@@ -71,6 +75,9 @@ struct Args {
     offline: bool,
     /// Opens out of sight and takes no focus, to be tested while someone uses the computer.
     aside: bool,
+    /// Off for tests of anything else, and where releases come from in place of GitHub.
+    no_updates: bool,
+    updates: Option<PathBuf>,
     file: Option<String>,
     mpv: Vec<(String, String)>,
 }
@@ -82,19 +89,32 @@ pub fn run(args: &[String]) -> Result<(), String> {
         let seconds = value("--seconds").and_then(|s| s.parse().ok()).unwrap_or(5.0);
         Bench::new(what, seconds, has("--overlay"), value("--from").and_then(|s| s.parse().ok()).unwrap_or(0))
     });
+    let updating = has("--updates") || !(bench.is_some() || has("--offline"));
+    if updating && crate::update::at_start(args) {
+        return Ok(());
+    }
     let parsed = Args {
         home: value("--home").map(PathBuf::from),
         own_session: has("--own-session"),
         offline: has("--offline"),
         aside: has("--aside"),
+        no_updates: !updating,
+        updates: value("--updates").map(PathBuf::from),
         file: args.first().filter(|a| !a.starts_with("--")).cloned(),
         mpv: args.iter().filter_map(|a| a.strip_prefix("--mpv-")?.split_once('=')).map(|(a, b)| (a.into(), b.into())).collect(),
     };
     let event_loop = EventLoop::with_user_event().build().map_err(|e| e.to_string())?;
     let wake = Wake { proxy: event_loop.create_proxy(), sent: Default::default() };
-    let mut app = App { wake, args: parsed, bench, live: None, error: None };
+    let mut app = App { wake, args: parsed, bench, live: None, error: None, again: false };
     event_loop.run_app(&mut app).map_err(|e| e.to_string())?;
-    app.error.map_or(Ok(()), Err)
+    if let Some(e) = app.error {
+        return Err(e);
+    }
+    crate::update::ended_well();
+    if app.again {
+        crate::update::restart(args);
+    }
+    Ok(())
 }
 
 /// The folder with libmpv and TDLib: beside the program, or the repository's while developing.
@@ -253,7 +273,11 @@ impl Live {
 
         let screens = {
             let wake = wake.clone();
-            Screens::new(core.clone(), move || wake.send())
+            let updates = {
+                let wake = wake.clone();
+                Updates::start(args.no_updates, args.updates.clone(), move || wake.send())
+            };
+            Screens::new(core.clone(), updates, move || wake.send())
         };
         let mut live = Live {
             window,
@@ -270,6 +294,7 @@ impl Live {
             monitor: None,
             awake: false,
             leaving: false,
+            again: false,
             normal: None,
         };
         live.moved();
@@ -370,6 +395,7 @@ impl Live {
             Some(Move::Minimise) => self.window.set_minimized(true),
             Some(Move::Maximise) => self.window.set_maximized(!max),
             Some(Move::Close) => self.leaving = true,
+            Some(Move::Restart) => (self.leaving, self.again) = (true, true),
             None => {}
         }
     }
@@ -490,6 +516,7 @@ impl ApplicationHandler<()> for App {
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         let Some(live) = &mut self.live else { return };
         if live.leaving {
+            self.again = live.again;
             live.close();
             el.exit();
             return;

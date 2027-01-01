@@ -167,7 +167,27 @@ impl Screens {
                     }
                 });
             });
-            note(ui, concat!("TMPlayer ", env!("CARGO_PKG_VERSION"), ", free software under the GPL. Plays with mpv, talks to Telegram with TDLib."));
+            panel(ui, "About", |ui| {
+                let state = self.updates.state();
+                let (text, button) = match &state {
+                    State::Off(why) => (format!("Updates: {}", why.to_lowercase()), ""),
+                    State::Checking => ("Looking for an update".into(), ""),
+                    State::Latest => ("This is the latest version".into(), "Check again"),
+                    State::Coming(v, part) => (format!("Downloading {v}, {:.0}%", part * 100.0), ""),
+                    State::Ready(v) => (format!("{v} is ready"), "Restart and update"),
+                    State::Failed(_) => ("No answer from GitHub, or not a good one".into(), "Try again"),
+                };
+                line(ui, concat!("TMPlayer ", env!("CARGO_PKG_VERSION")), |ui| {
+                    if !button.is_empty() && ui.button(button).clicked() {
+                        match state {
+                            State::Ready(_) => self.restart = true,
+                            _ => self.updates.look(),
+                        }
+                    }
+                    ui.label(RichText::new(text).font(theme::body(13.5)).color(theme::SOFT));
+                });
+                note(ui, "Updates come from GitHub and go in when TMPlayer starts. Free software under the GPL, with mpv and TDLib inside.");
+            });
             ui.min_rect().height()
         });
         f.y += used.inner + 30.0;

@@ -19,6 +19,7 @@ mod stream;
 mod subs;
 mod td;
 mod ui;
+mod update;
 mod web;
 
 fn main() {

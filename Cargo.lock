@@ -2055,6 +2055,7 @@ dependencies = [
  "qrcode",
  "regex",
  "rfd",
+ "ring",
  "serde",
  "serde_json",
  "ureq",

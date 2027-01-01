@@ -10,6 +10,7 @@ pub mod theme;
 mod title;
 
 use std::collections::HashMap;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -25,6 +26,7 @@ use crate::names::Name;
 use crate::rows::{self, Entry, Pick};
 use crate::shelf::{gather, Item, Names, Shelf, Title};
 use crate::store::{now, Listed};
+use crate::update::{State, Updates};
 use parts::{disc, hole, lift, raised, ring, words, Flow};
 use player::{Ask, Player};
 use theme::icon;
@@ -90,6 +92,9 @@ pub struct Screens {
     toast: Option<(String, bool, Instant)>,
     form: String,
     sure: bool,
+    updates: Arc<Updates>,
+    /// The viewer wants the update now.
+    restart: bool,
     entries: Option<(Instant, usize, Arc<Vec<Entry>>)>,
     /// What Browse is narrowed to.
     pick: Pick,
@@ -114,6 +119,8 @@ pub enum Move {
     Minimise,
     Maximise,
     Close,
+    /// Closes and starts again, updated.
+    Restart,
     Resize(winit::window::ResizeDirection),
 }
 
@@ -154,7 +161,7 @@ fn beside(from: Rect, all: &[(egui::Id, Rect)], down: bool) -> Option<egui::Id> 
 }
 
 impl Screens {
-    pub fn new(core: Arc<Core>, wake: impl Fn() + Clone + Send + Sync + 'static) -> Screens {
+    pub fn new(core: Arc<Core>, updates: Arc<Updates>, wake: impl Fn() + Clone + Send + Sync + 'static) -> Screens {
         let home = core.places.home.clone();
         let before = std::fs::read(home.join("latest.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         Screens {
@@ -191,6 +198,8 @@ impl Screens {
             toast: None,
             form: String::new(),
             sure: false,
+            updates,
+            restart: false,
             folder: crossbeam_channel::unbounded(),
         }
     }
@@ -328,6 +337,10 @@ impl Screens {
         }
         if buttons {
             self.window_buttons(ui, &mut out, maximised);
+        }
+        self.updates.busy.store(self.player.is_some() || self.opening.is_some(), Ordering::Relaxed);
+        if std::mem::take(&mut self.restart) {
+            out.window = Some(Move::Restart);
         }
         self.toasts(ui, &mut out.visible);
         out
@@ -717,6 +730,7 @@ impl Screens {
             ui.ctx().request_repaint();
         }
         self.nav(ui, out, &page, scrolled);
+        self.update_button(ui, fullscreen);
         let all = focusable(ui);
         self.bar = all.iter().skip(stops.len()).map(|s| s.0).collect();
         self.up_and_down(ui, &stops, &all);
@@ -816,6 +830,29 @@ impl Screens {
                 self.go(to);
             }
         }
+    }
+
+    /// Beside the window's own buttons, and only when a new version is there to start.
+    fn update_button(&mut self, ui: &mut Ui, fullscreen: bool) {
+        let State::Ready(version) = self.updates.state() else { return };
+        let full = ui.max_rect();
+        let p = ui.painter().clone();
+        // Without its word where the bar would be in the way.
+        let g = p.layout_no_wrap(if full.width() > 1060.0 { "Update" } else { "" }.into(), theme::strong(13.5), theme::INK);
+        let w = if g.size().x > 1.0 { g.size().x + 48.0 } else { 34.0 };
+        let right = full.right() - if fullscreen { 24.0 } else { 148.0 };
+        let r = Rect::from_min_size(pos2(right - w, full.top() + 8.0), vec2(w, 32.0));
+        let resp = ui.interact(r, ui.scope_id().with("update"), Sense::click());
+        let tip = format!("Restart as TMPlayer {version}");
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &tip));
+        let t = lift(ui, &resp, self.keys);
+        p.rect_filled(r.expand(t), 16.0 + t, parts::mix(theme::ACCENT, Color32::WHITE, 0.35 * t));
+        if self.keys && resp.has_focus() {
+            p.rect_stroke(r.expand(3.0), 19.0, Stroke::new(2.0, Color32::WHITE), egui::StrokeKind::Outside);
+        }
+        p.text(pos2(r.left() + 17.0, r.center().y), Align2::CENTER_CENTER, icon::REFRESH, theme::icons(13.0), theme::INK);
+        p.galley(pos2(r.left() + 32.0, r.center().y - g.size().y / 2.0), g, theme::INK);
+        self.restart |= resp.on_hover_text(tip).clicked();
     }
 
     fn window_buttons(&mut self, ui: &mut Ui, out: &mut Drawn, maximised: bool) {

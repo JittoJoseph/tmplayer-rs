@@ -25,6 +25,11 @@ impl Web {
         Web::made(false, 6)
     }
 
+    /// For files that take their time.
+    pub fn patient() -> Web {
+        Web::made(true, 1800)
+    }
+
     fn made(secure: bool, seconds: u64) -> Web {
         let config = Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(seconds)))
@@ -51,6 +56,15 @@ impl Web {
                     Answer::Later(r.wait.unwrap_or(60).clamp(2, 3600))
                 }
             },
+        }
+    }
+
+    /// A file to read as it comes, cut off at `most` bytes.
+    pub fn open(&self, url: &str, most: u64) -> Result<Box<dyn std::io::Read>, String> {
+        let r = self.0.get(url).call().map_err(|e| e.to_string())?;
+        match r.status().as_u16() {
+            200 => Ok(Box::new(r.into_body().into_with_config().limit(most).reader())),
+            code => Err(format!("answer {code}")),
         }
     }
 

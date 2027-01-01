@@ -11,7 +11,7 @@ Read [docs/architecture.md](docs/architecture.md) before touching `gfx`, `mpv`, 
   checked where they enter, and every parser has a test with garbage in it.
 - **The session is shared with the other TMPlayer.** Never open it in both, never delete from its
   folders what this app did not put there, and never run TDLib at another version on it.
-- **Secrets stay in `local.properties`.** Never print or commit it.
+- **Secrets stay in `local.properties` and `release.key`.** Never print or commit them.
 - **Writing:** no em dashes or en dashes anywhere. In what people read, it is a "video".
 - **Before a commit:** `cargo test`, no warnings, and for anything near playback the benchmark:
 

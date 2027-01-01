@@ -44,6 +44,7 @@ window (no surface of its own)
 | `ui/mod.rs` | The pages and the way between them, the top bar, rows and cards, keyboard focus. |
 | `ui/home.rs`, `title.rs`, `library.rs`, `settings.rs`, `player.rs` | One page each, or a few alike, in [egui](https://github.com/emilk/egui). |
 | `ui/parts.rs`, `theme.rs` | The pieces they are made of: colours, type, buttons, cards, fades. |
+| `update.rs` | New versions: looked for, fetched, checked, put in place, and taken back. |
 | `bench.rs` | `--bench`: plays through both screens, in a window and fullscreen, and counts. |
 
 ## Threads
@@ -95,6 +96,21 @@ Left and right stay within a row. The view follows whatever the keys arrive at.
 The television is told an address on this PC, which only its own IP may open and which holds a
 random part. What devices say of themselves is not trusted: a description and a control address
 must be on the machine that answered, and that must be in a private network.
+
+## Updates
+
+A release on GitHub has the package as a zip, the program alone, and `update.json`: every file with
+its size and hash, signed with Ed25519. The public half of the key is in the program, so neither a
+changed file nor someone else with access to the releases page gets anything installed. An older
+version is never taken.
+
+The app fetches the program alone when no library changed, which is 14 MB in place of 40. Files wait
+in `.update\new` in the app's own folder and are checked once more before they go in. Windows lets
+the files of a running program be renamed, so the old ones move to `.update\old` and the new ones
+take their names, the program last. No installer or script is needed.
+
+A version that twice does not reach eight seconds or an orderly end is replaced by the one before it,
+and not taken again. No download starts while a video plays.
 
 ## The session
 
