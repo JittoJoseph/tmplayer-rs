@@ -12,12 +12,13 @@ chats you are in. See [tmplayer.org/legal](https://tmplayer.org/legal).
 - Opens like a TV app: a large banner, rows of posters, and a page for every title with its
   episodes, its versions, its cast and what is like it.
 - Puts what you have in rows by genre and language, and suggests from it by what you watched. That
-  is worked out on your PC. Browse narrows everything to one genre or language.
+  is worked out on your PC. Browse narrows everything by kind, genre and language together.
 - Works from the sofa: arrows, Enter and Esc reach everything.
 - Signs in with a QR code or a phone number. If TMPlayer is already on the PC, its sign in is used.
 - Brings copies of one title together and episodes into series, by reading their file names.
 - Searches all your chats at once. The videos of a single chat are under Settings, Chats.
 - Streams from Telegram while it downloads, seeks anywhere, and continues where you stopped.
+- Shows a picture of the place under the pointer on the seek bar, also while it still streams.
 - Goes on to the next episode, and offers to skip an intro that is marked as a chapter.
 - Plays with [mpv](https://mpv.io): hardware decoding, HDR tone mapping, ASS subtitles, several sound tracks.
 - Keeps streamed videos up to a limit (2 GB to start with) and deletes the oldest past it.
@@ -62,6 +63,10 @@ cargo test
 .\scripts\package.ps1                          # .\dist\TMPlayer, ready to copy anywhere
 .\scripts\package.ps1 -InstallTo D:\Apps\TMPlayer-rs
 ```
+
+To work on it: `--offline` shows the list of the last run without going to Telegram, `--home <folder>`
+keeps settings and history elsewhere, and `--aside` opens the window out of sight without taking
+the focus, for a script to drive.
 
 How it is put together, and why: [docs/architecture.md](docs/architecture.md).
 

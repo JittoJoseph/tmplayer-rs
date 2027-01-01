@@ -28,6 +28,7 @@ window (no surface of its own)
 | `gfx.rs` | Direct3D 11, the two layers, and the painter for the UI's triangles. |
 | `mpv.rs` | libmpv, loaded at run time. Properties are observed into a `State`; nothing is asked for. |
 | `stream.rs` | The `tg://` protocol: mpv reads a file TDLib is still downloading. |
+| `peek.rs` | The small pictures over the seek bar, made by a second libmpv. |
 | `td.rs` | TDLib's JSON interface: one receiving thread, answers matched by id. |
 | `core.rs` | Everything Telegram: sign in, chats, lists, downloads, the cache. No UI in it. |
 | `store.rs` | Settings and history in one JSON file, written whole and renamed into place. |
@@ -59,6 +60,22 @@ run of TDLib, so a video is always fetched again by chat and message before it p
 
 A file that TDLib counts on can be gone, emptied by hand or by the other app. The reader then asks
 for it again, which makes TDLib look for itself and start over.
+
+## Pictures over the seek bar
+
+`peek.rs` starts a second libmpv with the first look and lets it go after twenty seconds without
+one. It has no sound, no subtitles and no cache, decodes on two processor threads, and jumps to the
+nearest keyframe and no further, with the loop filter off. mpv draws the frame into memory at 448
+pixels wide. That takes about 10 ms for 1080p and 130 ms for 4K in 10 bits, and no frame of the
+video itself is lost to it, since the graphics chip has no part in it. Pictures stand for 1 to 15
+seconds each, 90 are kept, and only the place the pointer is at now is worked on.
+
+TDLib writes a file at one place at a time, so a look at a part that is not there yet has to borrow
+the download. That happens only when the pointer rests, and only when playback has eleven seconds on
+disk. It gets 2 MB at a time, and the download then goes back to where playback needs it. A reader
+that runs dry takes it back at once. When nothing can be had, the time is shown alone.
+
+mpv draws HDR into memory as it is and cannot turn a picture there, so `peek.rs` does both itself.
 
 ## Titles and artwork
 
@@ -96,5 +113,7 @@ can be open; the second says so. History of the other app is read once and never
 - [Composition swap chains](https://learn.microsoft.com/en-us/windows/win32/comp_swapchain/comp-swapchain)
   and [multiplane overlays](https://learn.microsoft.com/en-us/windows-hardware/drivers/display/multiplane-overlay-support), Microsoft
 - [TDLib `downloadFile`](https://core.telegram.org/tdlib/docs/classtd_1_1td__api_1_1download_file.html): offsets and priorities
+- [thumbfast](https://github.com/po5/thumbfast) and [IINA](https://github.com/iina/iina): pictures for the
+  seek bar, and what to switch off to make one fast
 - [Nami](https://github.com/subdiox/nami), [Mio](https://github.com/AobaRino/Mio) and
   [coaxn](https://github.com/jonocairns/coaxn): players with mpv under a separate UI
