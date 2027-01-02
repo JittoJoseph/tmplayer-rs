@@ -183,6 +183,9 @@ impl Gfx {
 
     pub fn on_screen(&mut self, _: &MonitorHandle) {}
 
+    /// Windows does not say so, and leaves out what nobody sees by itself.
+    pub fn hidden(&mut self, _: bool) {}
+
     fn new(hwnd: isize, width: u32, height: u32) -> Result<Gfx> {
         let (width, height) = (width.max(1), height.max(1));
         unsafe {

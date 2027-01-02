@@ -176,6 +176,20 @@ impl Inner {
     fn error(&self, code: c_int) -> String {
         unsafe { CStr::from_ptr((self.api.error_string)(code)).to_string_lossy().into_owned() }
     }
+
+    pub fn set(&self, name: &str, value: &str) {
+        let (name, value) = (c(name), c(value));
+        let mut p = value.as_ptr();
+        unsafe {
+            (self.api.set_property_async)(
+                self.handle,
+                0,
+                name.as_ptr(),
+                FORMAT_STRING,
+                &mut p as *mut _ as *mut c_void,
+            );
+        }
+    }
 }
 
 pub struct Mpv {
@@ -290,17 +304,7 @@ impl Mpv {
     }
 
     pub fn set(&self, name: &str, value: &str) {
-        let (name, value) = (c(name), c(value));
-        let mut p = value.as_ptr();
-        unsafe {
-            (self.inner.api.set_property_async)(
-                self.inner.handle,
-                0,
-                name.as_ptr(),
-                FORMAT_STRING,
-                &mut p as *mut _ as *mut c_void,
-            );
-        }
+        self.inner.set(name, value);
     }
 
     /// Asks mpv and waits for the answer. For tests and reports only, never for the UI.

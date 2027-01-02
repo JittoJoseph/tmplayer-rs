@@ -49,9 +49,7 @@ jobs:
         run: ./scripts/fetch-natives.ps1
       # Together: the program and its tests share nearly everything.
       - name: Build
-        env:
-          CARGO_LOG: cargo::core::compiler::fingerprint=info
-        run: cargo build --release --locked --bins --tests
+        run: cargo build --release --locked --bins --tests -v
       - name: Test
         run: cargo test --release --locked
       - name: Package

@@ -182,3 +182,18 @@ pub const ICON_FONTS: &[&str] = &["SegoeIcons.ttf", "segmdl2.ttf"];
 /// By a name of ours, for what the first font lacks.
 pub const OTHER_FONTS: &[(&str, &str)] =
     &[("indic", "Nirmala.ttc"), ("indic2", "Nirmala.ttf"), ("cjk", "msyh.ttc"), ("korean", "malgun.ttf"), ("emoji", "seguiemj.ttf"), ("symbols", "seguisym.ttf")];
+
+/// The keys for playing and pausing, which are not followed here.
+pub struct Media;
+
+impl Media {
+    pub fn new(_: impl Fn() + Send + Sync + 'static) -> Media {
+        Media
+    }
+
+    pub fn pressed(&self) -> Option<super::Press> {
+        None
+    }
+
+    pub fn tell(&mut self, _: Option<&super::Playing>) {}
+}

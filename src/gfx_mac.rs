@@ -23,7 +23,7 @@ use objc2_core_foundation::CGSize;
 use objc2_core_graphics::{kCGColorSpaceSRGB, CGColor, CGColorSpace};
 use objc2_foundation::NSString;
 use objc2_metal::*;
-use objc2_quartz_core::{CALayer, CAMetalDrawable, CAMetalLayer, CATransaction};
+use objc2_quartz_core::{kCAGravityResizeAspectFill, CALayer, CAMetalDrawable, CAMetalLayer, CATransaction};
 use winit::monitor::MonitorHandle;
 use winit::platform::macos::MonitorHandleExtMacOS;
 use winit::window::Window;
@@ -126,6 +126,8 @@ impl Gfx {
         ui.setColorspace(space.as_deref());
         at_once(|| {
             root.setBackgroundColor(Some(&CGColor::new_srgb(0.0, 0.0, 0.0, 1.0)));
+            // Until mpv has drawn in a new size, its last picture fills the window, and keeps its shape.
+            video.setContentsGravity(unsafe { kCAGravityResizeAspectFill });
             root.addSublayer(&video);
             root.addSublayer(ui.as_super());
         });
@@ -166,6 +168,13 @@ impl Gfx {
         }
     }
 
+    /// The window went out of sight, or came back.
+    pub fn hidden(&mut self, hidden: bool) {
+        if let Some(v) = &self.player {
+            v.hidden(hidden);
+        }
+    }
+
     pub fn resize(&mut self, width: u32, height: u32) -> Result<()> {
         if width == 0 || height == 0 || (width, height) == self.size {
             return Ok(());
@@ -173,7 +182,6 @@ impl Gfx {
         self.size = (width, height);
         let all = self.root.bounds();
         at_once(|| {
-            // Until mpv has drawn in the new size, its last picture is stretched to it.
             self.video.setFrame(all);
             self.ui.setFrame(all);
             self.ui.setContentsScale(width as f64 / all.size.width.max(1.0));
@@ -192,7 +200,7 @@ impl Gfx {
         Ok(())
     }
 
-    /// macOS stretches the layer by itself.
+    /// macOS fits the layer by itself.
     pub fn fit_video(&mut self) -> Result<()> {
         Ok(())
     }

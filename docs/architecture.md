@@ -28,6 +28,20 @@ so a thread of ours lets it draw with OpenGL into an IOSurface, graphics memory 
 shows as it is. VideoToolbox decodes into the same kind of memory, so still nothing is copied. HDR
 is toned down to what an ordinary screen shows.
 
+What IINA, mpv's own window and VLC taught, and where it is:
+
+- mpv paces the picture by the screen's refreshes, and a display link tells it of each. Three seconds
+  after the last frame the link stops, so a paused video or the home screen wakes nothing
+  (`Painter::rest`).
+- The rate is asked for again when the link sees another one: the same screen can be set to it.
+- While the window is hidden, frames are taken from mpv and not drawn. Sound and clock go on.
+- In a new size the last picture keeps its shape until the next one is there.
+- Keys on the keyboard and on headphones, and the Control Center, go through macOS' MediaPlayer
+  (`os/media.rs`). macOS counts on by itself, so it is told only what it cannot know.
+- A Mac that goes to sleep pauses the video.
+- Without a graphics chip, as in a virtual machine, mpv draws in its simple way: its usual shaders
+  leave out parts of the picture there.
+
 What else differs between the systems is in `os/`, and nowhere else: folders, the window's frame,
 power, fonts. `update/` has how each of them is replaced.
 

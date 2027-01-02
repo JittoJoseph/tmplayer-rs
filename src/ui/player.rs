@@ -13,6 +13,7 @@ use crate::core::Core;
 use crate::media::{clock, Video};
 use crate::names::{self, language};
 use crate::mpv::{End, Mpv, State, Track};
+use crate::os::{Playing, Press};
 use crate::peek::{Glimpse, Peek};
 use crate::stream;
 use crate::subs::{self, Found, Want};
@@ -66,6 +67,8 @@ pub struct Player {
     cast: Option<Session>,
     /// What plays after what.
     queue: Vec<Arc<Video>>,
+    /// Another one of them, asked for from outside the window.
+    wanted: Option<Arc<Video>>,
     generation: u64,
     begun: bool,
     resume: (Option<i64>, Option<i64>),
@@ -160,6 +163,7 @@ impl Player {
             cast: None,
             video,
             queue,
+            wanted: None,
             generation,
             begun: false,
             resume,
@@ -364,6 +368,39 @@ impl Player {
     fn neighbour(&self, by: isize) -> Option<Arc<Video>> {
         let at = self.queue.iter().position(|v| v.key() == self.video.key())?;
         self.queue.get(at.checked_add_signed(by)?).cloned()
+    }
+
+    /// What the system is told about it. Nothing while it is on a television.
+    pub fn playing(&self, mpv: &Mpv) -> Option<Playing> {
+        let s = mpv.state();
+        (s.generation == self.generation && s.loaded && self.cast.is_none()).then(|| Playing {
+            title: self.heading.0.clone(),
+            time: s.time.max(0.0),
+            duration: s.duration.max(0.0),
+            rate: if s.paused || s.buffering || s.seeking { 0.0 } else { s.speed },
+            next: self.neighbour(1).is_some(),
+            previous: self.neighbour(-1).is_some(),
+        })
+    }
+
+    pub fn wanted(&mut self) -> Option<Arc<Video>> {
+        self.wanted.take()
+    }
+
+    /// Does what was asked for from outside the window.
+    pub fn press(&mut self, mpv: &Mpv, press: Press) {
+        if self.cast.is_some() {
+            return;
+        }
+        match press {
+            Press::Play => mpv.set("pause", "no"),
+            Press::Pause => mpv.set("pause", "yes"),
+            Press::Toggle => mpv.command(&["cycle", "pause"]),
+            Press::By(s) => self.seek_by(mpv, &mpv.state(), s),
+            Press::To(t) => mpv.command(&["seek", &format!("{t:.3}"), "absolute+exact"]),
+            Press::Next => self.wanted = self.neighbour(1),
+            Press::Previous => self.wanted = self.neighbour(-1),
+        }
     }
 
     fn say(&mut self, text: impl Into<String>) {

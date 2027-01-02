@@ -246,6 +246,17 @@ impl Screens {
         }
     }
 
+    /// What the system is told about the video that plays.
+    pub fn playing(&self, mpv: &Mpv) -> Option<crate::os::Playing> {
+        self.player.as_ref().and_then(|p| p.playing(mpv))
+    }
+
+    pub fn press(&mut self, mpv: &Mpv, press: crate::os::Press) {
+        if let Some(p) = &mut self.player {
+            p.press(mpv, press);
+        }
+    }
+
     pub fn pin_controls(&mut self, on: bool) {
         if let Some(p) = &mut self.player {
             p.pinned = on;
@@ -324,7 +335,10 @@ impl Screens {
                 let then = p.coming_up().map(|v| self.heading(&v));
                 p.rename(now, then);
             }
-            let (ask, drawn) = p.show(ui, &core, mpv, fullscreen);
+            let (mut ask, drawn) = p.show(ui, &core, mpv, fullscreen);
+            if let Some(v) = p.wanted() {
+                ask = Ask::Open(v);
+            }
             out.video = true;
             out.visible = drawn;
             buttons &= p.controls();

@@ -11,6 +11,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize, Size};
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::monitor::MonitorHandle;
 use winit::window::{Fullscreen, Theme, Window, WindowId};
 
 use crate::bench::Bench;
@@ -50,8 +51,11 @@ struct Live {
     settling: Option<Instant>,
     repaint_at: Option<Instant>,
     ticked: Instant,
-    monitor: Option<String>,
+    monitor: Option<MonitorHandle>,
     awake: bool,
+    media: os::Media,
+    /// What the system was last told that plays, and when.
+    told: Option<(os::Playing, Instant)>,
     leaving: bool,
     again: bool,
     closed: bool,
@@ -252,6 +256,11 @@ impl Live {
             ticked: Instant::now(),
             monitor: None,
             awake: false,
+            media: {
+                let wake = wake.clone();
+                os::Media::new(move || wake.send())
+            },
+            told: None,
             leaving: false,
             again: false,
             closed: false,
@@ -288,12 +297,12 @@ impl Live {
             }
         }
         let Some(m) = self.window.current_monitor() else { return };
-        if self.monitor != m.name() {
-            self.monitor = m.name();
+        if self.monitor.as_ref() != Some(&m) {
             self.gfx.on_screen(&m);
             if let Some(hz) = m.refresh_rate_millihertz() {
                 self.mpv.set("display-fps-override", &format!("{:.3}", hz as f64 / 1000.0));
             }
+            self.monitor = Some(m);
         }
     }
 
@@ -310,6 +319,22 @@ impl Live {
         if playing != self.awake {
             self.awake = playing;
             os::keep_screen_on(playing);
+        }
+    }
+
+    /// Does what was pressed outside the window, and tells the system what plays.
+    fn take_media(&mut self) {
+        while let Some(p) = self.media.pressed() {
+            self.screens.press(&self.mpv, p);
+        }
+        let now = self.screens.playing(&self.mpv);
+        let news = match (&now, &self.told) {
+            (Some(p), Some((old, at))) => p.differs(old, at.elapsed().as_secs_f64()),
+            (a, b) => a.is_some() != b.is_some(),
+        };
+        if news {
+            self.media.tell(now.as_ref());
+            self.told = now.map(|p| (p, Instant::now()));
         }
     }
 
@@ -393,6 +418,7 @@ impl Live {
         self.window.set_visible(false);
         self.screens.close(&self.mpv);
         os::keep_screen_on(false);
+        self.media.tell(None);
         let _ = unsafe { self.gfx.set_video(0) };
     }
 }
@@ -443,6 +469,7 @@ impl ApplicationHandler<()> for App {
         self.wake.sent.store(false, Ordering::Release);
         if let Some(live) = &mut self.live {
             live.take_video();
+            live.take_media();
             live.window.request_redraw();
         }
     }
@@ -462,6 +489,7 @@ impl ApplicationHandler<()> for App {
             }
             WindowEvent::Resized(_) => return live.resized(&self.wake),
             WindowEvent::Moved(_) => live.moved(),
+            WindowEvent::Occluded(hidden) => live.gfx.hidden(*hidden),
             WindowEvent::DroppedFile(path) if live.screens.player.is_some() => {
                 live.mpv.command(&["sub-add", &path.to_string_lossy(), "select"]);
             }
@@ -503,6 +531,7 @@ impl ApplicationHandler<()> for App {
         }
         if now - live.ticked > Duration::from_millis(900) {
             live.ticked = now;
+            live.take_media();
             if live.screens.tick(&live.mpv) {
                 live.window.request_redraw();
             }

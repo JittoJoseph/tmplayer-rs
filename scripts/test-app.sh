@@ -32,20 +32,22 @@ for _ in $(seq 20); do pgrep -x TMPlayer >/dev/null || break; sleep 0.5; done
 if pgrep -x TMPlayer >/dev/null; then log; echo 'it did not quit' >&2; exit 1; fi
 ok 'it quits'
 
-# Whether the middle of the screen shows the whole test picture: 24 colours or more, where one with
-# parts left out has 15 at most.
+# Whether the middle of the screen shows the whole test picture, which has next to no black there.
+# Parts that were not drawn are black.
 picture() {
-  sips -s format bmp "$1" --out "$home/screen.bmp" >/dev/null
-  python3 - "$home/screen.bmp" <<'PY'
+  sips -s format bmp "$1" --out "$shots/check.bmp" >/dev/null
+  python3 -I - "$shots/check.bmp" <<'PY'
 import struct, sys
 b = open(sys.argv[1], 'rb').read()
 start, (w, h), bits = struct.unpack_from('<I', b, 10)[0], struct.unpack_from('<ii', b, 18), struct.unpack_from('<H', b, 28)[0]
 n, h = bits // 8, abs(h)
 row = (w * n + 3) // 4 * 4
-seen = {bytes(v >> 5 for v in b[start + y * row + x * n:][:3]) for y in range(h * 3 // 10, h * 7 // 10, 7) for x in range(w * 3 // 10, w * 7 // 10, 7)}
-print(f'{len(seen)} colours')
-sys.exit(len(seen) < 20)
+seen = [max(b[start + y * row + x * n:][:3]) < 8 for y in range(h * 3 // 10, h * 7 // 10, 7) for x in range(w * 3 // 10, w * 7 // 10, 7)]
+black = 100 * sum(seen) / len(seen)
+print(f'{black:.1f}% black')
+sys.exit(black > 15)
 PY
+  rm -f "$shots/check.bmp"
 }
 
 if [ -n "${2:-}" ]; then
@@ -57,7 +59,22 @@ if [ -n "${2:-}" ]; then
   wait $app || { cat "$shots/bench.txt"; log; exit 1; }
   # These Macs have no graphics chip for OpenGL: how smooth it is says little about a real one.
   cat "$shots/bench.txt"
-  for i in 2 3; do picture "$shots/playing-$i.png" || { log; echo 'the video cannot be seen whole' >&2; exit 1; }; done
+  for i in 1 2 3; do picture "$shots/playing-$i.png" || { log; echo 'the video cannot be seen whole' >&2; exit 1; }; done
   ok 'it plays, and the video is seen'
+fi
+if [ -n "${2:-}" ]; then
+  # Hidden for a while, shown again, and left alone after its end.
+  quiet=$(mktemp -d)
+  open -n --env TMPLAYER_LOG=debug /Applications/TMPlayer.app --args "$PWD/$2" --home "$quiet" --own-session --offline --mpv-mute=yes --mpv-length=10
+  sleep 1; app=$(pgrep -x TMPlayer)
+  show() { osascript -e "tell application \"System Events\" to set visible of (first process whose unix id is $app) to $1" || true; }
+  sleep 2; show false; sleep 3; show true; sleep 2
+  screencapture -x "$shots/back.png"
+  osascript -l JavaScript -e 'ObjC.import("AppKit"); for (const down of [10, 11]) { const e = $.NSEvent.otherEventWithTypeLocationModifierFlagsTimestampWindowNumberContextSubtypeData1Data2(14, {x: 0, y: 0}, down << 8, 0, 0, $(), 8, (16 << 16) | (down << 8), -1); $.CGEventPost(0, e.CGEvent) }' || true
+  sleep 2; screencapture -x "$shots/key.png"; sleep 6
+  osascript -e 'tell application id "org.tmplayer.rs" to quit' >/dev/null 2>&1 || kill -TERM $app
+  for _ in $(seq 20); do pgrep -x TMPlayer >/dev/null || break; sleep 0.5; done
+  cp "$quiet/tmplayer.log" "$shots/quiet.log"
+  grep -E 'pictures a second|not followed|unseen|pressed' "$shots/quiet.log" || true
 fi
 cp "$home/tmplayer.log" "$shots/" 2>/dev/null || true
