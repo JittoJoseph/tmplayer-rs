@@ -4,6 +4,7 @@
 mod episodes;
 mod home;
 mod library;
+pub mod motion;
 mod parts;
 pub mod player;
 mod settings;
@@ -47,11 +48,26 @@ enum Page {
     Title(String),
 }
 
+/// What fills the window, and gives way to another with a movement.
+#[derive(Clone, Debug, PartialEq)]
+enum Scene {
+    Page(Page),
+    SignIn,
+    /// A video, or the wait for one.
+    Video,
+}
+
+struct Leaving {
+    /// The next video, if there is one, and what comes after that.
+    then: Option<(Arc<Video>, Vec<Arc<Video>>)>,
+    /// The controls as they were.
+    last: Vec<egui::epaint::ClippedShape>,
+}
+
 /// A video asked for and not here yet.
 struct Opening {
     key: String,
     queue: Vec<Arc<Video>>,
-    since: Instant,
 }
 
 pub struct Screens {
@@ -69,8 +85,16 @@ pub struct Screens {
     pages: Vec<Page>,
     pub player: Option<Player>,
     opening: Option<Opening>,
-    /// The picture to look at while a video opens.
+    /// The picture to look at while a video opens, and since when it goes dark.
     art: String,
+    dark: Instant,
+    turn: motion::Turn,
+    /// The video goes dark before what comes after it: another one or its page.
+    leaving: Option<Leaving>,
+    /// What the last frame showed.
+    stood: Option<Scene>,
+    /// Where the page is among the shapes of this frame, without the bar over it.
+    page_shapes: (usize, usize),
     /// Where each row stands and where it is going.
     rows: HashMap<String, (f32, f32)>,
     home: home::State,
@@ -197,7 +221,12 @@ impl Screens {
             pages: vec![Page::Home],
             player: None,
             opening: None,
+            leaving: None,
             art: String::new(),
+            dark: Instant::now(),
+            turn: motion::Turn::new(),
+            stood: None,
+            page_shapes: (0, 0),
             rows: HashMap::new(),
             home: home::State::default(),
             seasons: HashMap::new(),
@@ -231,6 +260,7 @@ impl Screens {
     /// Plays a file from the disk, given on the command line.
     pub fn play_file(&mut self, mpv: &Mpv, path: &str) {
         self.art.clear();
+        self.dark = Instant::now();
         self.player = Some(Player::local(&self.core, mpv, path));
     }
 
@@ -269,6 +299,7 @@ impl Screens {
     }
 
     pub fn close(&mut self, mpv: &Mpv) {
+        self.leaving = None;
         if let Some(mut p) = self.player.take() {
             p.close(&self.core, mpv);
             self.home.stale = true;
@@ -323,11 +354,38 @@ impl Screens {
             core.store.edit(|d| d.settings.download_dir = f);
         }
 
+        // What changed between two frames has nothing to fade from.
+        let scene = self.standing();
+        if self.stood.as_ref().is_some_and(|s| *s != scene) {
+            self.turn.start(ui, None, self.stood == Some(Scene::Video));
+        }
+        self.turn.go_on(&ctx);
+        motion::leavings(&ctx);
+
         let mut out = Drawn { visible: true, video: false, back: theme::BACK, toggle_fullscreen: false, leave_fullscreen: false, buttons: true, window: None };
         let mut buttons = !fullscreen;
-        if let Some(mut p) = self.player.take() {
-            if !p.ready(mpv) {
-                self.curtain(ui, p.since(), false);
+        let gone = motion::travel(&ctx, egui::Id::unique("leaving"), self.leaving.is_some(), 0.17, 0.0);
+        if let Some(l) = &self.leaving {
+            out.video = true;
+            buttons &= self.player.as_ref().is_some_and(|p| p.controls());
+            ui.painter().rect_filled(ui.max_rect(), 0.0, Color32::from_black_alpha((motion::both(gone) * 255.0) as u8));
+            motion::again(ui.painter(), &l.last, 1.0 - motion::both(gone));
+            if gone >= 1.0 {
+                let then = self.leaving.take().and_then(|l| l.then);
+                self.close(mpv);
+                match then {
+                    Some((v, queue)) => self.play(&v, queue),
+                    None => out.leave_fullscreen = true,
+                }
+                ctx.request_repaint();
+            }
+        } else if let Some(mut p) = self.player.take() {
+            // It lifts from the video slowly.
+            let curtain = motion::both(motion::travel(&ctx, egui::Id::unique("curtain"), !p.ready(mpv), 0.0, 0.5));
+            if curtain > 0.0 {
+                ui.set_opacity(curtain);
+                self.curtain(ui, !p.ready(mpv) && p.waits());
+                ui.set_opacity(1.0);
             }
             if p.series {
                 // The names of the episodes may only get here while it plays.
@@ -340,34 +398,29 @@ impl Screens {
                 ask = Ask::Open(v);
             }
             out.video = true;
-            out.visible = drawn;
+            out.visible = drawn || curtain > 0.0;
             buttons &= p.controls();
             let other = if matches!(ask, Ask::Nothing) { self.guide(ui, &mut p) } else { None };
             let queue = p.queue();
             self.player = Some(p);
-            if let Some((v, queue)) = other {
-                self.close(mpv);
-                self.play(&v, queue);
+            let leave = |then| Some(Leaving { then, last: motion::picture(ui) });
+            if other.is_some() {
+                self.leaving = leave(other);
             }
             match ask {
                 Ask::Nothing => {}
                 Ask::ToggleFullscreen => out.toggle_fullscreen = true,
                 Ask::DragWindow => out.window = Some(Move::Drag),
-                Ask::Open(v) => {
-                    self.close(mpv);
-                    self.play(&v, queue);
-                }
-                Ask::Close => {
-                    self.close(mpv);
-                    out.leave_fullscreen = true;
-                }
+                Ask::Open(v) => self.leaving = leave(Some((v, queue))),
+                Ask::Close => self.leaving = leave(None),
             }
-            if self.player.is_none() {
+            if self.leaving.is_some() {
                 ctx.request_repaint();
             }
-        } else if let Some(since) = self.opening.as_ref().map(|o| o.since) {
+        } else if self.opening.is_some() {
             out.video = true;
-            self.curtain(ui, since, true);
+            self.curtain(ui, true);
+            self.turn.draw_old(ui);
             if ui.input(|i| i.key_pressed(Key::Escape) || i.key_pressed(Key::Backspace)) {
                 self.opening = None;
                 out.leave_fullscreen = true;
@@ -378,15 +431,22 @@ impl Screens {
             if auth == Auth::Ready || auth == Auth::Starting && !self.before.is_empty() {
                 self.shell(ui, &mut out, fullscreen);
             } else {
+                self.turn.draw_old(ui);
+                ui.set_opacity(self.turn.new_one());
                 self.sign_in(ui, auth);
+                ui.set_opacity(1.0);
             }
             if ui.input(|i| i.key_pressed(Key::F11)) {
                 out.toggle_fullscreen = true;
             }
         }
         out.buttons = buttons;
-        if buttons && os::OWN_FRAME {
+        let shown = motion::ease(&ctx, egui::Id::unique("window buttons"), buttons, 0.2, 0.3);
+        if shown > 0.0 && !fullscreen && os::OWN_FRAME {
+            ui.set_opacity(shown);
             self.window_buttons(ui, &mut out, maximised);
+            ui.set_opacity(1.0);
+            out.visible = true;
         }
         // What every Mac app does on these.
         if !os::OWN_FRAME && ui.input(|i| i.modifiers.mac_cmd && i.key_pressed(Key::W)) {
@@ -399,25 +459,53 @@ impl Screens {
         if std::mem::take(&mut self.restart) {
             out.window = Some(Move::Restart);
         }
+        let next = self.standing();
+        if next != scene {
+            let old = match (&scene, &next) {
+                (Scene::Video, _) => None,
+                // The bar stays, and only the page under it goes.
+                (Scene::Page(_), Scene::Page(_)) => Some(self.page_shapes),
+                _ => Some((0, usize::MAX)),
+            };
+            self.turn.start(ui, old, scene == Scene::Video);
+        }
+        self.stood = Some(next);
         self.toasts(ui, &mut out.visible);
         out
     }
 
-    /// What is looked at while a video opens: its own picture, going dark.
-    fn curtain(&mut self, ui: &mut Ui, since: Instant, spin: bool) {
+    fn standing(&self) -> Scene {
+        if self.player.is_some() || self.opening.is_some() {
+            return Scene::Video;
+        }
+        let auth = &self.core.model().auth;
+        if *auth == Auth::Ready || *auth == Auth::Starting && !self.before.is_empty() {
+            Scene::Page(self.pages.last().cloned().unwrap_or(Page::Home))
+        } else {
+            Scene::SignIn
+        }
+    }
+
+    /// What is looked at while a video opens: its own picture, which comes up and goes dark.
+    fn curtain(&mut self, ui: &mut Ui, spin: bool) {
         let full = ui.max_rect();
         ui.painter().rect_filled(full, 0.0, Color32::BLACK);
-        let t = (since.elapsed().as_secs_f32() / 0.45).min(1.0);
+        let passed = self.dark.elapsed().as_secs_f32();
+        let t = motion::both(passed / 0.7);
         let art = self.art.clone();
         if let Some(t2) = self.backdrop(&art, full.width() * ui.ctx().pixels_per_point()) {
-            let light = 1.0 - 0.62 * t;
+            let light = (1.0 - 0.62 * t) * motion::out(passed / 0.3);
             parts::cover(ui, full, &t2.0, CornerRadius::ZERO, Color32::from_gray((255.0 * light) as u8));
         }
         if t < 1.0 {
             ui.ctx().request_repaint();
         }
-        if spin {
-            egui::Spinner::new().size(46.0).color(theme::TEXT).paint_at(ui, Rect::from_center_size(full.center(), vec2(46.0, 46.0)));
+        // Most are there before anybody would think of waiting.
+        let wait = motion::both((passed - 0.35) / 0.3);
+        if spin && wait > 0.0 {
+            egui::Spinner::new().size(46.0).color(theme::TEXT.gamma_multiply(wait)).paint_at(ui, Rect::from_center_size(full.center(), vec2(46.0, 46.0)));
+        } else if spin {
+            ui.ctx().request_repaint();
         }
     }
 
@@ -436,7 +524,8 @@ impl Screens {
             Look::Here(w) => w.backdrop.clone(),
             _ => String::new(),
         };
-        self.opening = Some(Opening { key: v.key(), queue, since: Instant::now() });
+        self.opening = Some(Opening { key: v.key(), queue });
+        self.dark = Instant::now();
         self.core.open(v);
     }
 
@@ -600,6 +689,7 @@ impl Screens {
     }
 
     fn go(&mut self, to: Page) {
+        self.turn.back = false;
         if self.pages.last() != Some(&to) {
             self.pages.push(to);
             if self.pages.len() > 40 {
@@ -612,6 +702,7 @@ impl Screens {
     fn back(&mut self) -> bool {
         let more = self.pages.len() > 1;
         if more {
+            self.turn.back = true;
             self.pages.pop();
         }
         more
@@ -624,20 +715,22 @@ impl Screens {
     fn toasts(&mut self, ui: &Ui, visible: &mut bool) {
         let Some((text, good, at)) = &self.toast else { return };
         let left = 5.0 - at.elapsed().as_secs_f32();
-        if left <= 0.0 {
+        let t = motion::ease(ui.ctx(), egui::Id::unique("toast"), left > 0.0, 0.25, 0.2);
+        if t <= 0.0 {
             self.toast = None;
             return;
         }
         *visible = true;
-        let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("toast")));
+        let mut p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("toast")));
         let g = p.layout(text.clone(), theme::body(14.0), theme::TEXT, 460.0);
         let full = ui.ctx().content_rect();
         let size = g.size() + vec2(44.0, 24.0);
-        let r = Rect::from_min_size(pos2(full.center().x - size.x / 2.0, full.bottom() - size.y - 110.0), size);
+        p.set_opacity(t);
+        let r = Rect::from_min_size(pos2(full.center().x - size.x / 2.0, full.bottom() - size.y - 110.0 + 14.0 * (1.0 - t)), size);
         p.add(parts::surface().corner_radius(14.0).paint(r));
         p.circle_filled(pos2(r.left() + 18.0, r.top() + 21.0), 4.0, if *good { theme::ACCENT } else { theme::BAD });
         p.galley(r.min + vec2(32.0, 12.0), g, theme::TEXT);
-        ui.ctx().request_repaint_after(Duration::from_secs_f32(left + 0.01));
+        ui.ctx().request_repaint_after(Duration::from_secs_f32(left.max(0.0) + 0.01));
     }
 
     // Signing in.
@@ -738,6 +831,8 @@ impl Screens {
     // The frame around the pages.
 
     fn shell(&mut self, ui: &mut Ui, out: &mut Drawn, fullscreen: bool) {
+        // Where the keys lead to is there with the next frame, and this one fades into it.
+        let page = self.pages.last().cloned().unwrap_or(Page::Home);
         let typing = ui.ctx().text_edit_focused();
         let (find, leave) = ui.input(|i| {
             let find = i.modifiers.command && i.key_pressed(Key::F) || !typing && i.key_pressed(Key::Slash);
@@ -750,7 +845,6 @@ impl Screens {
         if leave && !egui::Popup::is_any_open(ui.ctx()) && !self.back() && fullscreen {
             out.leave_fullscreen = true;
         }
-        let page = self.pages.last().cloned().unwrap_or(Page::Home);
         // The arrows go from what has the focus to what is beside it, so something must have it.
         self.in_row = false;
         self.fence = None;
@@ -773,13 +867,16 @@ impl Screens {
             ui.ctx().request_repaint();
         }
         let ground = Color32::from_rgb(self.ground[0].round() as u8, self.ground[1].round() as u8, self.ground[2].round() as u8);
-        out.back = ground;
+        let here = self.turn.new_one();
+        out.back = if self.turn.dark { parts::mix(Color32::BLACK, ground, here) } else { ground };
         self.tint = theme::BACK;
 
         let full = ui.max_rect();
         let id = format!("{page:?}");
         let mut scrolled = 0.0;
         let mut stops = vec![];
+        self.page_shapes.0 = motion::count(ui);
+        let rise = self.turn.rise();
         egui::ScrollArea::vertical().id_salt(&id).auto_shrink(false).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show_viewport(ui, |ui, view| {
             let origin = ui.max_rect().min;
             scrolled = view.top();
@@ -787,7 +884,8 @@ impl Screens {
             if let Some(r) = self.came.filter(|id| !self.bar.contains(id)).and_then(|id| ui.ctx().viewport(|v| v.prev_pass.widgets.get(id).map(|w| w.rect))) {
                 ui.scroll_to_rect(r.expand2(vec2(0.0, 90.0)), None);
             }
-            let mut f = Flow { origin, width: full.width(), gutter: gutter(full.width()), y: 0.0, screen: full, ground };
+            ui.set_opacity(here);
+            let mut f = Flow { origin: origin + vec2(0.0, rise), width: full.width(), gutter: gutter(full.width()), y: 0.0, screen: full, ground, rise };
             match &page {
                 Page::Home => self.home(ui, &mut f),
                 Page::Browse => self.browse(ui, &mut f),
@@ -802,10 +900,14 @@ impl Screens {
             stops = focusable(ui);
             ui.allocate_rect(Rect::from_min_size(origin, vec2(full.width(), f.y + 48.0)), Sense::hover());
         });
-        if self.pages.last() != Some(&page) {
-            ui.ctx().request_repaint();
+        // Over the new one, which would cut edges into it.
+        self.turn.draw_old(ui);
+        self.page_shapes.1 = motion::count(ui);
+        if self.turn.dark {
+            ui.set_opacity(here);
         }
         self.nav(ui, out, &page, scrolled, fullscreen);
+        ui.set_opacity(1.0);
         let all = focusable(ui);
         self.bar = all.iter().skip(stops.len()).map(|s| s.0).collect();
         self.up_and_down(ui, &stops, &all);
@@ -881,14 +983,18 @@ impl Screens {
         let inside = !matches!(page, Page::Home | Page::Browse | Page::List | Page::Search | Page::Settings);
         // On a Mac the window's buttons are on this side.
         let mut x = full.left() + if fullscreen || os::OWN_FRAME { gutter } else { gutter.max(104.0) };
-        if inside && self.pages.len() > 1 {
+        let way = motion::ease(ui.ctx(), ui.scope_id().with("way back"), inside && self.pages.len() > 1, 0.25, 0.2);
+        if way > 0.0 {
+            let whole = ui.opacity();
+            ui.set_opacity(whole * way);
             // In the margin where there is one.
             let room = gutter >= 52.0 && (fullscreen || os::OWN_FRAME);
             let c = if room { full.left() + gutter - 30.0 } else { x + 12.0 };
             if disc(ui, pos2(c, middle), 36.0, icon::BACK, "Back (Esc)", false, self.keys).clicked() {
                 self.back();
             }
-            x += if room { 0.0 } else { 44.0 };
+            x += if room { 0.0 } else { 44.0 * way };
+            ui.set_opacity(whole);
         }
         let p = ui.painter().clone();
         let mut to = None;
@@ -899,7 +1005,7 @@ impl Screens {
             let resp = ui.interact(r.expand2(vec2(14.0, 12.0)), ui.scope_id().with(("nav", name)), Sense::click());
             let on = at == place;
             resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, name));
-            let t = if on { 1.0 } else { lift(ui, &resp, self.keys) };
+            let t = motion::ease(ui.ctx(), resp.id.with("on"), on, 0.2, 0.25).max(lift(ui, &resp, self.keys));
             parts::halo(ui, &resp, r.expand2(vec2(9.0, 5.0)), 9.0);
             p.galley(r.min, g, Color32::from_white_alpha(150 + (105.0 * t) as u8));
             if resp.clicked() {
@@ -913,10 +1019,11 @@ impl Screens {
             let resp = ui.interact(r, ui.scope_id().with(("nav", name)), Sense::click());
             let on = at == place;
             resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, name));
-            let t = lift(ui, &resp, self.keys);
-            p.circle_filled(r.center(), 19.0, Color32::from_white_alpha(if on { 36 } else { (30.0 * t) as u8 }));
+            let on = motion::ease(ui.ctx(), resp.id.with("on"), on, 0.2, 0.25);
+            let t = lift(ui, &resp, self.keys).max(on);
+            p.circle_filled(r.center(), 19.0, Color32::from_white_alpha((30.0 * t + 6.0 * on) as u8));
             parts::halo(ui, &resp, r, 19.0);
-            p.text(r.center(), Align2::CENTER_CENTER, mark, theme::icons(17.0), Color32::from_white_alpha(if on { 255 } else { 180 + (75.0 * t) as u8 }));
+            p.text(r.center(), Align2::CENTER_CENTER, mark, theme::icons(17.0), Color32::from_white_alpha(180 + (75.0 * t) as u8));
             if resp.on_hover_text(name).clicked() {
                 to = Some(place);
             }
@@ -1149,9 +1256,15 @@ impl Screens {
         let big = raised(ui, pic, up);
         let size = if pic.width() * ui.ctx().pixels_per_point() > 400.0 { "w500" } else { "w342" };
         let poster = work.as_ref().map_or("", |w| w.poster.as_str());
-        match self.images.web(poster, size) {
-            Some((tex, _)) => parts::cover(ui, big, &tex, theme::ROUND, Color32::WHITE),
-            None if waiting || !poster.is_empty() => hole(ui, big),
+        let have = self.images.web(poster, size);
+        let wait = have.is_none() && (waiting || !poster.is_empty());
+        let there = parts::come(ui, resp.id, !wait);
+        if there < 1.0 {
+            hole(ui, big);
+        }
+        match have {
+            Some((tex, _)) => parts::cover(ui, big, &tex, theme::ROUND, Color32::WHITE.gamma_multiply(there)),
+            None if wait => {}
             None => self.plain_cover(ui, big, t),
         }
         ring(ui, big, up);
@@ -1194,10 +1307,20 @@ impl Screens {
 
     /// The picture of a video: a still from TMDB, or else Telegram's own, or else a mark.
     fn still(&mut self, ui: &Ui, r: Rect, art: &str, size: &'static str, thumb: &Picture, round: CornerRadius) {
-        if let Some((tex, _)) = self.images.web(art, size) {
-            parts::cover(ui, r, &tex, round, Color32::WHITE);
+        let id = ui.scope_id().with(("still", art, thumb.file));
+        let drawn = self.images.web(art, size);
+        // What Telegram has of it meanwhile stays under the better one while that comes in.
+        let there = parts::come(ui, id, drawn.is_some() || art.is_empty());
+        if let Some((tex, _)) = drawn {
+            if there < 1.0 {
+                if let Some((tex, _)) = self.images.get(&self.core, thumb) {
+                    parts::cover(ui, r, &tex, round, Color32::from_gray(165));
+                }
+            }
+            parts::cover(ui, r, &tex, round, Color32::WHITE.gamma_multiply(there));
         } else if let Some((tex, sharp)) = self.images.get(&self.core, thumb) {
-            parts::cover(ui, r, &tex, round, if sharp { Color32::WHITE } else { Color32::from_gray(165) });
+            let t = parts::come(ui, id.with("sharp"), sharp);
+            parts::cover(ui, r, &tex, round, Color32::from_gray(165 + (90.0 * t) as u8));
         } else if art.is_empty() {
             ui.painter().text(r.center(), Align2::CENTER_CENTER, icon::PLAY, theme::icons(r.height().min(104.0) * 0.25), Color32::from_white_alpha(60));
         } else {

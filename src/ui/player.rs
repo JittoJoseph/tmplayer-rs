@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use egui::{pos2, vec2, Align2, Color32, CursorIcon, Key, Pos2, Rect, Sense, Stroke, Ui};
 
+use super::motion;
 use super::parts::{self, action, disc, option, words};
 use super::theme::{self, icon};
 use crate::cast::{self, Device, Session, Show};
@@ -53,7 +54,6 @@ pub struct Player {
     next: Option<(Arc<Video>, (String, String))>,
     /// The viewer does not want to hear about the next one.
     stay: bool,
-    opened: Instant,
     filled: bool,
     /// A part of the video with a chapter of its own that can be skipped, and where it ends.
     skip: Option<(&'static str, f64)>,
@@ -75,6 +75,19 @@ pub struct Player {
     moved: Instant,
     menu: Option<(Menu, Rect)>,
     scrub: Option<f64>,
+    /// Where on the seek bar the pointer was last.
+    over: f32,
+    /// How much of the controls is there, from 0 to 1.
+    here: f32,
+    /// Where the subtitles stand, as mpv was last told.
+    low: f32,
+    /// It was paused or not, and since when, for the sign in the middle.
+    was: Option<bool>,
+    sign: Option<(bool, Instant)>,
+    /// A double click pauses and goes on again, which is no news.
+    hush: Instant,
+    /// What was offered last, while it goes.
+    offer: (f64, &'static str, f64),
     osd: Option<(String, Instant)>,
     saved: Instant,
     failed: Option<String>,
@@ -129,8 +142,9 @@ impl Player {
         s.generation == self.generation && s.loaded
     }
 
-    pub fn since(&self) -> Instant {
-        self.opened
+    /// Whether the viewer waits for it with nothing else to look at.
+    pub fn waits(&self) -> bool {
+        self.cast.is_none() && self.failed.is_none()
     }
 
     pub fn controls(&self) -> bool {
@@ -153,7 +167,6 @@ impl Player {
             heading: (names::parse(&video.title, "", 0, 0).title, String::new()),
             next: None,
             stay: false,
-            opened: now,
             filled: false,
             skip: None,
             want: Want::default(),
@@ -170,6 +183,13 @@ impl Player {
             moved: now,
             menu: None,
             scrub: None,
+            over: 0.0,
+            here: 0.0,
+            low: f32::NAN,
+            was: None,
+            sign: None,
+            hush: now,
+            offer: (0.0, "", 0.0),
             osd: (start > 0.0).then(|| (format!("Resumed at {}", clock(start)), now)),
             saved: now,
             failed: None,
@@ -523,7 +543,11 @@ impl Player {
         if self.cast.is_some() {
             self.shown = true;
             let full = ui.max_rect();
-            return (self.casting(ui, core, mpv, full), true);
+            let (t, _) = parts::arrive(ui, egui::Id::unique("casting"));
+            ui.set_opacity(t);
+            let ask = self.casting(ui, core, mpv, full);
+            ui.set_opacity(1.0);
+            return (ask, true);
         }
         let got = {
             let mut f = self.fetched.lock();
@@ -569,10 +593,19 @@ impl Player {
         let fresh = now - self.moved < HIDE_AFTER && inside || self.pinned;
         let coming = self.coming(&s);
         let bars = fresh || s.paused && s.loaded || self.menu.is_some() || self.call || self.scrub.is_some() || self.failed.is_some() || !s.loaded;
-        if bars != self.shown {
-            self.shown = bars;
-            // Subtitles step up out of the controls' way.
-            mpv.set("sub-pos", if bars { "86" } else { "100" });
+        self.shown = bars;
+        self.here = motion::ease(&ctx, egui::Id::unique("controls"), bars, 0.24, 0.34);
+        // Subtitles step up out of the controls' way, as these come.
+        let low = ((100.0 - 14.0 * self.here) * 2.0).round() / 2.0;
+        if low != self.low {
+            self.low = low;
+            mpv.set("sub-pos", &low.to_string());
+        }
+        if ours && s.loaded && self.was != Some(s.paused) {
+            if self.was.is_some() && now > self.hush {
+                self.sign = Some((s.paused, now));
+            }
+            self.was = Some(s.paused);
         }
 
         let surface = ui.interact(full, ui.scope_id().with("surface"), Sense::click_and_drag());
@@ -582,6 +615,7 @@ impl Player {
         if surface.double_clicked() {
             // The first click of the two paused it.
             mpv.command(&["cycle", "pause"]);
+            self.hush = now + Duration::from_millis(400);
             ask = Ask::ToggleFullscreen;
         } else if surface.clicked() {
             if self.menu.take().is_none() {
@@ -602,30 +636,41 @@ impl Player {
             if parts::pill(ui, b.min, "", "Try again", true, false).clicked() {
                 ask = Ask::Open(Arc::new(self.video.clone()));
             }
-        } else if waiting {
-            egui::Spinner::new().size(46.0).color(theme::TEXT).paint_at(ui, Rect::from_center_size(full.center(), vec2(46.0, 46.0)));
+        }
+        // A jump to what is on disk is over before the wheel would be seen.
+        let wheel = motion::travel(&ctx, egui::Id::unique("waiting"), waiting && self.waits() && ours && s.loaded, 0.6, 0.15);
+        let wheel = motion::both((wheel - 0.45) / 0.55);
+        if wheel > 0.0 {
+            egui::Spinner::new().size(46.0).color(theme::TEXT.gamma_multiply(wheel)).paint_at(ui, Rect::from_center_size(full.center(), vec2(46.0, 46.0)));
         }
 
-        if bars {
+        if self.here > 0.0 {
+            ui.set_opacity(self.here);
             if let Some(a) = self.bars(ui, core, mpv, &s, full, fullscreen) {
                 ask = a;
             }
-        } else {
+            ui.set_opacity(1.0);
+        }
+        if !bars {
             ctx.set_cursor_icon(CursorIcon::None);
         }
-        let mut drawn = bars || waiting;
-        if let Some(a) = self.offers(ui, mpv, coming, full, bars) {
+        let mut drawn = self.here > 0.0 || waiting;
+        let (a, offered) = self.offers(ui, mpv, coming, full);
+        if let Some(a) = a {
             ask = a;
         }
-        drawn |= coming.is_some() || self.skip.is_some();
+        drawn |= offered | self.signal(ui, full);
         if let Some((text, at)) = &self.osd {
             let left = 1.2 - at.elapsed().as_secs_f32();
-            if left > 0.0 {
+            let t = motion::ease(&ctx, egui::Id::unique("said"), left > 0.0, 0.16, 0.25);
+            if t > 0.0 {
+                let mut p = p.clone();
+                p.set_opacity(t);
                 let g = p.layout_no_wrap(text.clone(), theme::strong(18.0), theme::TEXT);
-                let r = Rect::from_center_size(pos2(full.center().x, full.top() + 90.0), g.size() + vec2(40.0, 20.0));
+                let r = Rect::from_center_size(pos2(full.center().x, full.top() + 82.0 + 8.0 * t), g.size() + vec2(40.0, 20.0));
                 p.rect_filled(r, r.height() / 2.0, theme::glass(0.86));
                 p.galley(r.center() - g.size() / 2.0, g, theme::TEXT);
-                ctx.request_repaint_after(Duration::from_secs_f32(left + 0.01));
+                ctx.request_repaint_after(Duration::from_secs_f32(left.max(0.0) + 0.01));
                 drawn = true;
             } else {
                 self.osd = None;
@@ -645,12 +690,69 @@ impl Player {
     }
 
     /// Skipping a part, and what comes next: both may stand there without the controls.
-    fn offers(&mut self, ui: &mut Ui, mpv: &Mpv, coming: Option<f64>, full: Rect, bars: bool) -> Option<Ask> {
+    /// The sign for paused or not in the middle, for a moment after it changed. Returns whether it
+    /// is to be seen.
+    fn signal(&mut self, ui: &Ui, full: Rect) -> bool {
+        const LONG: f32 = 0.6;
+        let Some((paused, since)) = self.sign else { return false };
+        let t = since.elapsed().as_secs_f32() / LONG;
+        if t >= 1.0 {
+            self.sign = None;
+            return true;
+        }
+        let mut p = ui.painter().clone();
+        p.set_opacity((t * 8.0).min(1.0) * (1.0 - motion::both((t - 0.35) / 0.65)));
+        let size = 0.82 + 0.26 * motion::out(t);
+        p.circle_filled(full.center(), 42.0 * size, theme::glass(0.66));
+        motion::mark(&p, full.center(), if paused { icon::PAUSE } else { icon::PLAY }, theme::icons(32.0), theme::TEXT, size);
+        ui.ctx().request_repaint();
+        true
+    }
+
+    /// Returns what was chosen, and whether anything is to be seen.
+    fn offers(&mut self, ui: &mut Ui, mpv: &Mpv, coming: Option<f64>, full: Rect) -> (Option<Ask>, bool) {
         let edge = (full.width() * 0.03).clamp(20.0, 56.0);
-        let low = full.bottom() - if bars { 168.0 } else { 56.0 };
-        if let (Some(left), Some((v, heading))) = (coming, self.next.clone()) {
+        let low = full.bottom() - 56.0 - 112.0 * self.here;
+        let next = coming.is_some() && self.next.is_some();
+        let card = motion::ease(ui.ctx(), egui::Id::unique("up next"), next, 0.35, 0.2);
+        let skip = motion::ease(ui.ctx(), egui::Id::unique("skip"), !next && self.skip.is_some(), 0.35, 0.2);
+        if let Some(left) = coming {
+            self.offer.0 = left;
+        }
+        if let Some((what, to)) = self.skip {
+            (self.offer.1, self.offer.2) = (what, to);
+        }
+        let seen = card > 0.0 || skip > 0.0;
+        // They come up into their place. What is on its way out is only to be looked at.
+        let ask = if let Some((v, heading)) = self.next.clone().filter(|_| card > 0.0) {
+            ui.set_opacity(card);
+            self.up_next(ui, v, heading, pos2(full.right() - edge, low + 16.0 * (1.0 - card)), next)
+        } else {
+            if skip > 0.0 {
+                ui.set_opacity(skip);
+                self.skip_pill(ui, mpv, pos2(full.right() - edge, low + 16.0 * (1.0 - skip)));
+            }
+            None
+        };
+        ui.set_opacity(1.0);
+        (ask, seen)
+    }
+
+    fn skip_pill(&mut self, ui: &mut Ui, mpv: &Mpv, end: egui::Pos2) {
+        let (_, what, to) = self.offer;
+        let w = ui.painter().layout_no_wrap(what.into(), theme::strong(15.5), theme::INK).size().x + 74.0;
+        if parts::pill(ui, end - vec2(w, 48.0), icon::NEXT, what, true, false).clicked() && self.skip.is_some() {
+            mpv.command(&["seek", &format!("{to:.3}"), "absolute+exact"]);
+            mpv.expect(to);
+            self.skip = None;
+        }
+    }
+
+    fn up_next(&mut self, ui: &mut Ui, v: Arc<Video>, heading: (String, String), end: egui::Pos2, on: bool) -> Option<Ask> {
+        let left = self.offer.0;
+        {
             let p = ui.painter().clone();
-            let r = Rect::from_min_size(pos2(full.right() - edge - 380.0, low - 150.0), vec2(380.0, 150.0));
+            let r = Rect::from_min_size(end - vec2(380.0, 150.0), vec2(380.0, 150.0));
             ui.interact(r, ui.scope_id().with("next card"), Sense::click());
             p.rect_filled(r, 18.0, theme::glass(0.94));
             p.rect_stroke(r, 18.0, Stroke::new(1.0, Color32::from_white_alpha(26)), egui::StrokeKind::Inside);
@@ -660,20 +762,13 @@ impl Player {
             let g = words(&p, &heading.1, theme::body(13.0), theme::SOFT, 336.0, 1);
             p.galley(r.min + vec2(22.0, 62.0), g, theme::SOFT);
             let b = parts::pill(ui, pos2(r.left() + 18.0, r.bottom() - 62.0), icon::PLAY, "Play now", true, false);
-            if b.clicked() {
+            if b.clicked() && on {
                 return Some(Ask::Open(v));
             }
-            if parts::pill(ui, pos2(b.rect.right() + 10.0, r.bottom() - 62.0), "", "Not now", false, false).clicked() {
+            if parts::pill(ui, pos2(b.rect.right() + 10.0, r.bottom() - 62.0), "", "Not now", false, false).clicked() && on {
                 self.stay = true;
             }
             ui.ctx().request_repaint_after(Duration::from_millis(500));
-        } else if let Some((what, to)) = self.skip {
-            let w = ui.painter().layout_no_wrap(what.into(), theme::strong(15.5), theme::INK).size().x + 74.0;
-            if parts::pill(ui, pos2(full.right() - edge - w, low - 48.0), icon::NEXT, what, true, false).clicked() {
-                mpv.command(&["seek", &format!("{to:.3}"), "absolute+exact"]);
-                mpv.expect(to);
-                self.skip = None;
-            }
         }
         None
     }
@@ -685,11 +780,16 @@ impl Player {
         parts::fade(&p, Rect::from_min_size(full.min, vec2(full.width(), 130.0)), Color32::from_black_alpha(150), Align2::CENTER_TOP);
         parts::fade(&p, Rect::from_min_max(pos2(full.left(), full.bottom() - 290.0), full.max), Color32::from_black_alpha(215), Align2::CENTER_BOTTOM);
 
+        // They come from their edges, and go back to them. What darkens the picture behind them stays.
+        let away = 16.0 * (1.0 - self.here);
+        let window = full;
+        let full = full.translate(vec2(0.0, away));
+
         // The bars swallow clicks, so a near miss does not pause.
         let low = Rect::from_min_max(pos2(full.left(), full.bottom() - 108.0), full.max);
         ui.interact(low, ui.scope_id().with("low"), Sense::click());
 
-        if disc(ui, back(full, edge + 20.0, fullscreen), 42.0, icon::BACK, "Back (Esc)", false, false).clicked() {
+        if disc(ui, back(window, edge + 20.0, fullscreen) - vec2(0.0, away), 42.0, icon::BACK, "Back (Esc)", false, false).clicked() {
             ask = Some(Ask::Close);
         }
 
@@ -712,8 +812,14 @@ impl Player {
         let y = full.bottom() - 42.0;
         let on = s.loaded && self.failed.is_none();
         let mut x = full.left() + edge + 10.0;
-        if button(ui, pos2(x, y), if s.paused { icon::PLAY } else { icon::PAUSE }, 23.0, "Play or pause (Space)", on).clicked() {
+        if button(ui, pos2(x, y), "", 23.0, "Play or pause (Space)", on).clicked() {
             mpv.command(&["cycle", "pause"]);
+        }
+        // One sign turns into the other.
+        let still = motion::ease(ui.ctx(), egui::Id::unique("play or pause"), s.paused, 0.2, 0.2);
+        let ink = if on { theme::TEXT } else { Color32::from_white_alpha(80) };
+        for (sign, t) in [(icon::PLAY, still), (icon::PAUSE, 1.0 - still)] {
+            motion::mark(&p, pos2(x, y), sign, theme::icons(23.0), ink.gamma_multiply(t), 0.6 + 0.4 * t);
         }
         for (by, i, tip) in [(-10.0, icon::BACK_10, "Back 10 seconds (Left)"), (30.0, icon::FORWARD_30, "Forward 30 seconds")] {
             x += 50.0;
@@ -757,8 +863,13 @@ impl Player {
                 self.menu = (!same).then_some((menu, r.rect));
             }
         }
-        if let Some((menu, by)) = self.menu.filter(|(m, _)| *m != Menu::Episodes) {
-            self.menu(ui, core, mpv, s, menu, by, full);
+        // One can still be on its way out while the next comes in.
+        for menu in [Menu::Tracks, Menu::Online, Menu::More, Menu::Cast] {
+            let by = self.menu.filter(|(m, _)| *m == menu).map(|(_, by)| by);
+            let t = motion::ease(ui.ctx(), ui.scope_id().with(("menu comes", menu as u8)), by.is_some(), 0.22, 0.14);
+            if t > 0.0 {
+                self.menu(ui, core, mpv, s, menu, by, window, t);
+            }
         }
         ask
     }
@@ -791,8 +902,16 @@ impl Player {
         if s.duration <= 0.0 {
             return time;
         }
-        if let Some(h) = r.hover_pos().or_else(|| r.interact_pointer_pos()) {
-            self.preview(ui, mpv, core, s, at(h.x), h.x, area);
+        let over = r.hover_pos().or_else(|| r.interact_pointer_pos());
+        if let Some(h) = over {
+            self.over = h.x;
+        }
+        let t = motion::ease(ui.ctx(), r.id.with("preview"), over.is_some(), 0.18, 0.16);
+        if t > 0.0 {
+            let whole = ui.opacity();
+            ui.set_opacity(whole * t);
+            self.preview(ui, mpv, core, s, at(self.over), self.over, area.translate(vec2(0.0, 8.0 * (1.0 - t))));
+            ui.set_opacity(whole);
         } else if let Some(p) = &mut self.peek {
             p.away();
         }
@@ -871,13 +990,13 @@ impl Player {
         left + (LONG + 8.0) * was
     }
 
-    #[allow(clippy::too_many_arguments)]
     /// Where the corner of everything that opens is: over the end of the seek bar.
     pub fn corner(full: Rect) -> egui::Pos2 {
         full.right_bottom() - vec2((full.width() * 0.03).clamp(20.0, 56.0), 112.0)
     }
 
-    fn menu(&mut self, ui: &mut Ui, core: &Arc<Core>, mpv: &Mpv, s: &State, menu: Menu, by: Rect, full: Rect) {
+    #[allow(clippy::too_many_arguments)]
+    fn menu(&mut self, ui: &mut Ui, core: &Arc<Core>, mpv: &Mpv, s: &State, menu: Menu, by: Option<Rect>, full: Rect, t: f32) {
         let mut close = false;
         let mut to = None;
         let mut chosen = None;
@@ -900,10 +1019,9 @@ impl Player {
             Menu::Online => 380.0,
             _ => 320.0,
         };
-        let (t, _) = parts::arrive(ui, ui.scope_id().with(("arrive", menu as u8)));
-        let at = Player::corner(full) + vec2(0.0, 8.0 * (1.0 - t));
+        let at = Player::corner(full) + vec2(0.0, 12.0 * (1.0 - t));
         let tall = (full.height() - 250.0).clamp(120.0, 460.0);
-        egui::Area::new(ui.scope_id().with(("menu", menu as u8))).order(egui::Order::Foreground).pivot(Align2::RIGHT_BOTTOM).fixed_pos(at).show(ui.ctx(), |ui| {
+        egui::Area::new(ui.scope_id().with(("menu", menu as u8))).order(egui::Order::Foreground).pivot(Align2::RIGHT_BOTTOM).fixed_pos(at).interactable(by.is_some()).show(ui.ctx(), |ui| {
             ui.set_opacity(t);
             parts::surface().show(ui, |ui| {
                 ui.set_width(wide);
@@ -1031,6 +1149,8 @@ impl Player {
                 }
             });
         });
+        // One on its way out has no say any more.
+        let Some(by) = by else { return };
         if let Some(d) = chosen {
             self.start_cast(ui, core, mpv, s, &d);
         }
@@ -1157,8 +1277,9 @@ pub fn button(ui: &mut Ui, at: egui::Pos2, icon: &str, size: f32, tip: &str, on:
     // One that is off still takes the click, which would pause the video behind it.
     let resp = ui.interact(r, ui.scope_id().with((icon, at.x as i32, tip.len())), if on { Sense::click() } else { Sense::CLICK });
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, on, tip));
-    if on && (resp.hovered() || resp.has_focus()) {
-        ui.painter().circle_filled(r.center(), 20.0, Color32::from_white_alpha(36));
+    let t = motion::ease(ui.ctx(), resp.id.with("lit"), on && (resp.hovered() || resp.has_focus()), 0.14, 0.2);
+    if t > 0.0 {
+        ui.painter().circle_filled(r.center(), 15.0 + 5.0 * t, Color32::from_white_alpha(36).gamma_multiply(t));
     }
     let c = if on { theme::TEXT } else { Color32::from_white_alpha(80) };
     ui.painter().text(r.center(), Align2::CENTER_CENTER, icon, theme::icons(size), c);

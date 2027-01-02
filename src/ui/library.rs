@@ -58,7 +58,12 @@ impl Screens {
         }
         f.y += 60.0;
         let list = rows::picked(&all, &self.pick);
+        // What another choice brings comes in softly.
+        let whole = ui.opacity();
+        let (t, _) = parts::arrive(ui, ui.scope_id().with(("picked", self.pick.series, &self.pick.kind, &self.pick.tongue)));
+        ui.set_opacity(whole * t);
         self.posters(ui, f, &list, "browse");
+        ui.set_opacity(whole);
         let (loading, done, have) = self.core.model().feed(&FeedKey::Everywhere(String::new())).map_or((true, false, 0), |x| (x.loading(), x.done(), x.videos().len()));
         if done {
             if list.is_empty() {

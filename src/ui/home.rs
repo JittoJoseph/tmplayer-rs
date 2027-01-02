@@ -277,18 +277,22 @@ impl Screens {
         y -= g.size().y;
         ui.painter().galley(pos2(x, y), g, theme::SOFT);
         y -= 34.0;
+        let whole = ui.opacity();
+        ui.set_opacity(whole * t);
         self.facts(ui, pos2(x, y), &title, Some(&work), details.as_deref(), false);
+        ui.set_opacity(whole);
         y -= 20.0;
         self.sign(ui, pos2(x, y), &work.title, details.as_deref(), width, t);
 
         // One dot each. They stand still, so that an open window at rest draws nothing.
         let mut dx = f.origin.x + f.width - f.gutter;
         for i in (0..cast.len()).rev() {
-            let w = if i == at { 22.0 } else { 7.0 };
+            let on = motion::ease(ui.ctx(), ui.scope_id().with(("dot on", i)), i == at, 0.35, 0.35);
+            let w = 7.0 + 15.0 * on;
             let r = Rect::from_min_size(pos2(dx - w, by + 20.5), vec2(w, 7.0));
             let resp = ui.interact(r.expand2(vec2(5.0, 12.0)), ui.scope_id().with(("dot", i)), Sense::CLICK);
             let up = lift(ui, &resp, false);
-            ui.painter().rect_filled(r, 3.5, if i == at { theme::TEXT } else { Color32::from_white_alpha(80 + (100.0 * up) as u8) });
+            ui.painter().rect_filled(r, 3.5, parts::mix(Color32::from_white_alpha(80 + (100.0 * up) as u8), theme::TEXT, on));
             if resp.clicked() {
                 self.show_on_stage(&cast[i].0.key, true);
             }
@@ -308,7 +312,7 @@ impl Screens {
     /// Wide pictures over each other at the top of a page, melting into it at the foot and on the
     /// side where the words are.
     pub(super) fn scene(&mut self, ui: &mut Ui, f: &Flow, art: &[(&str, f32)], base: f32) {
-        let full = Rect::from_min_size(f.origin, vec2(f.width, parts::whole(ui, (f.width * 9.0 / 16.0).min(base * 1.22).max(base))));
+        let full = Rect::from_min_size(f.origin - vec2(0.0, f.rise), vec2(f.width, parts::whole(ui, (f.width * 9.0 / 16.0).min(base * 1.22).max(base))));
         if !full.intersects(f.screen) {
             return;
         }

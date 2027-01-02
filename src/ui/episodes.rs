@@ -12,13 +12,18 @@ pub(super) struct Guide {
     season: u32,
     /// The line the keys are at.
     at: usize,
+    open: bool,
 }
 
 impl Screens {
     /// Draws it when the player has it open. Returns the episode to play instead, and what plays
     /// after what from there.
     pub(super) fn guide(&mut self, ui: &mut Ui, p: &mut Player) -> Option<(Arc<Video>, Vec<Arc<Video>>)> {
-        if !p.episodes() {
+        let open = p.episodes();
+        let t_in = motion::ease(ui.ctx(), egui::Id::unique("guide"), open, 0.24, 0.16);
+        let first = open && !self.guide.open;
+        self.guide.open = open;
+        if t_in <= 0.0 {
             return None;
         }
         let playing = Arc::new(p.video.clone());
@@ -30,17 +35,16 @@ impl Screens {
         let seasons: Vec<u32> = all.keys().map(|k| k.0).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
         let place = |s: u32| all.keys().filter(|k| k.0 == s).position(|k| (k.0, k.1) == (season, number));
 
-        let (t_in, first) = parts::arrive(ui, egui::Id::unique("guide"));
         // Where to scroll to: a line, and whether it goes to the middle.
         let mut go = None;
         if first {
-            self.guide = Guide { season, at: place(season).unwrap_or(0) };
+            self.guide = Guide { season, at: place(season).unwrap_or(0), open };
             go = Some(true);
         }
         let count = all.keys().filter(|k| k.0 == self.guide.season).count();
         let mut picked = None;
         let (up, down, left, right, enter) = ui.input(|i| {
-            let k = |key| i.key_pressed(key);
+            let k = |key| open && i.key_pressed(key);
             (k(Key::ArrowUp), k(Key::ArrowDown), k(Key::ArrowLeft), k(Key::ArrowRight), k(Key::Enter))
         });
         if up || down {
@@ -64,11 +68,11 @@ impl Screens {
         let list: Vec<(u32, Item, f32, bool, f64)> = all.iter().filter(|(k, _)| k.0 == self.guide.season).map(|(k, copies)| self.copy_for(k.1, copies, &queue)).collect();
 
         let full = ui.max_rect();
-        let at = Player::corner(full) + vec2(0.0, 8.0 * (1.0 - t_in));
+        let at = Player::corner(full) + vec2(0.0, 12.0 * (1.0 - t_in));
         let wide = 420.0_f32.min(full.width() - 48.0);
         let tall = (full.height() * 0.58).min(full.height() - 300.0).max(ROW * 1.5);
         let mut clicked = None;
-        egui::Area::new(egui::Id::unique("guide area")).order(egui::Order::Foreground).pivot(Align2::RIGHT_BOTTOM).fixed_pos(at).show(ui.ctx(), |ui| {
+        egui::Area::new(egui::Id::unique("guide area")).order(egui::Order::Foreground).pivot(Align2::RIGHT_BOTTOM).fixed_pos(at).interactable(open).show(ui.ctx(), |ui| {
             ui.set_opacity(t_in);
             parts::surface().show(ui, |ui| {
                 ui.set_width(wide);
@@ -127,7 +131,7 @@ impl Screens {
     }
 
     fn turn(&mut self, season: u32, place: Option<usize>) {
-        self.guide = Guide { season, at: place.unwrap_or(0) };
+        self.guide = Guide { season, at: place.unwrap_or(0), open: true };
     }
 
     /// The copy of an episode to play: the one that was begun, or the one most like what plays now.

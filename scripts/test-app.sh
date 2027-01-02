@@ -70,36 +70,16 @@ if [ -n "${2:-}" ]; then
   show() { osascript -e "tell application \"System Events\" to set visible of (first process whose unix id is $app) to $1" || true; }
   sleep 2; show false; sleep 3; show true; sleep 2
   screencapture -x "$shots/back.png"
-  pressed() { grep -q 'pressed outside the window' "$quiet/tmplayer.log"; }
   swift - <<'SWIFT' || true
 import AppKit
-print("may press keys:", CGPreflightPostEventAccess())
 for down in [10, 11] {
   let e = NSEvent.otherEvent(with: .systemDefined, location: .zero, modifierFlags: .init(rawValue: UInt(down << 8)), timestamp: 0, windowNumber: 0, context: nil, subtype: 8, data1: (16 << 16) | (down << 8), data2: -1)
-  print("event:", e?.cgEvent != nil)
   e?.cgEvent?.post(tap: .cghidEventTap)
   usleep(50000)
 }
 usleep(200000)
 SWIFT
-  sleep 1
-  if ! pressed; then
-    echo 'the key did not arrive; through the Control Center'
-    osascript <<'APPLE' || true
-tell application "System Events" to tell process "ControlCenter"
-  set found to {}
-  repeat with m in menu bar items of menu bar 1
-    set end of found to (description of m & " / " & (value of attribute "AXIdentifier" of m))
-  end repeat
-  log found
-  click (first menu bar item of menu bar 1 whose value of attribute "AXIdentifier" contains "now-playing" or description contains "Now Playing")
-  delay 1.5
-  log (entire contents of window 1)
-end tell
-APPLE
-    screencapture -x "$shots/center.png"
-  fi
-  sleep 5; screencapture -x "$shots/key.png"
+  sleep 6; screencapture -x "$shots/key.png"
   osascript -e 'tell application id "org.tmplayer.rs" to quit' >/dev/null 2>&1 || kill -TERM $app
   for _ in $(seq 20); do pgrep -x TMPlayer >/dev/null || break; sleep 0.5; done
   cp "$quiet/tmplayer.log" "$shots/quiet.log"

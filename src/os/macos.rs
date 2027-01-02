@@ -4,10 +4,10 @@ use std::ffi::{c_char, c_void};
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use libloading::os::unix::{RTLD_LOCAL, RTLD_NOW};
-use objc2_app_kit::{NSView, NSWindowButton};
+use objc2_app_kit::{NSAnimatablePropertyContainer, NSView, NSWindowButton, NSWorkspace};
 use objc2_core_foundation::CFString;
 use winit::platform::macos::WindowAttributesExtMacOS;
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -142,6 +142,11 @@ pub fn view(window: &Window) -> Option<&NSView> {
     }
 }
 
+/// Whether "Reduce motion" is on in System Settings.
+pub fn calm() -> bool {
+    NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+}
+
 /// Shows or hides the three buttons, and holds them in the middle of the bar: macOS puts them
 /// back in the corner whenever it lays the window out again.
 pub fn show_buttons(window: &Window, shown: bool) {
@@ -149,10 +154,13 @@ pub fn show_buttons(window: &Window, shown: bool) {
     let all = [NSWindowButton::CloseButton, NSWindowButton::MiniaturizeButton, NSWindowButton::ZoomButton].map(|b| w.standardWindowButton(b));
     let [Some(close), Some(small), Some(zoom)] = all else { return };
     let full = window.fullscreen().is_some();
-    for b in [&close, &small, &zoom] {
-        // In fullscreen they come down with the menu bar, which is macOS' own affair.
-        if b.isHidden() != (!shown && !full) {
-            b.setHidden(!shown && !full);
+    // In fullscreen they come down with the menu bar, which is macOS' own affair.
+    static SHOWN: AtomicBool = AtomicBool::new(true);
+    let shown = shown || full;
+    if SHOWN.swap(shown, Ordering::Relaxed) != shown {
+        for b in [&close, &small, &zoom] {
+            // With the app's own controls, which take about as long.
+            b.animator().setAlphaValue(if shown { 1.0 } else { 0.0 });
         }
     }
     if full {

@@ -13,7 +13,7 @@ use windows::Win32::System::Power::{SetThreadExecutionState, ES_CONTINUOUS, ES_D
 use windows::Win32::System::Registry::{RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ};
 use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcess, GetProcessTimes};
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
-use windows::Win32::UI::WindowsAndMessaging::WM_NCCALCSIZE;
+use windows::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION, WM_NCCALCSIZE};
 use winit::platform::windows::{CornerPreference, IconExtWindows, WindowAttributesExtWindows, WindowExtWindows};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::{Icon, Window, WindowAttributes};
@@ -122,6 +122,13 @@ pub fn framed(window: &Window) {
     // A line in any colour would stand out against the artwork.
     window.set_border_color(None);
     whole_when_full(window);
+}
+
+/// Whether "Animation effects" is off in Windows' settings.
+pub fn calm() -> bool {
+    let mut on = 1i32;
+    let asked = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some((&raw mut on).cast()), Default::default()) };
+    asked.is_ok() && on == 0
 }
 
 /// The app's own, drawn with the rest of the UI.

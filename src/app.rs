@@ -240,6 +240,7 @@ impl Live {
                 let wake = wake.clone();
                 Updates::start(args.no_updates, args.updates.clone(), move || wake.send())
             };
+            crate::ui::motion::set_calm(os::calm());
             Screens::new(core.clone(), updates, move || wake.send())
         };
         let mut live = Live {

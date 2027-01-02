@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use egui::{pos2, vec2, Align2, Color32, CornerRadius, FontId, Galley, Painter, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2};
 
+use super::motion;
 use super::theme::{self, icon};
 
 /// A page being laid out from top to bottom. Everything on it is placed by hand, which lets a row
@@ -17,6 +18,8 @@ pub struct Flow {
     pub screen: Rect,
     /// The page's own colour, which pictures fade into.
     pub ground: Color32,
+    /// How far the page is still below its place, which its large pictures are not.
+    pub rise: f32,
 }
 
 impl Flow {
@@ -89,6 +92,12 @@ pub fn cover(ui: &Ui, r: Rect, t: &egui::TextureHandle, round: CornerRadius, tin
 pub fn whole(ui: &Ui, length: f32) -> f32 {
     let scale = ui.ctx().pixels_per_point();
     (length * scale).round() / scale
+}
+
+/// How much there is of a picture that had to be waited for: it comes in over what stood in its
+/// place. One that was there from the start is there at once.
+pub fn come(ui: &Ui, id: egui::Id, there: bool) -> f32 {
+    motion::both(ui.ctx().animate_bool_with_time(id.with("came"), there, 0.3))
 }
 
 /// 0 at rest, 1 under the pointer or the keyboard, and on its way between.
@@ -327,7 +336,7 @@ pub fn arrive(ui: &Ui, id: egui::Id) -> (f32, bool) {
     let first = pass > last + 1;
     let since = if first { now } else { since };
     ui.data_mut(|d| d.insert_temp(id, (since, pass)));
-    let t = ((now - since) / 0.14).clamp(0.0, 1.0) as f32;
+    let t = ((now - since) / 0.2).clamp(0.0, 1.0) as f32;
     if t < 1.0 {
         ui.ctx().request_repaint();
     }
@@ -383,6 +392,9 @@ fn popup(resp: &Response, close: egui::PopupCloseBehavior, width: f32, add: impl
     }
     // The keys go on from where they were.
     let now = egui::Popup::is_id_open(&resp.ctx, id);
+    if before && !now {
+        motion::left(&resp.ctx, egui::LayerId::new(egui::Order::Foreground, id));
+    }
     if before && !now && resp.ctx.data(|d| d.get_temp(egui::Id::unique("keys"))).unwrap_or(false) {
         resp.request_focus();
     }
@@ -390,12 +402,17 @@ fn popup(resp: &Response, close: egui::PopupCloseBehavior, width: f32, add: impl
 
 /// Opens at the pointer with the other mouse button.
 pub fn context(resp: &Response, add: impl FnOnce(&mut Ui)) {
+    let id = egui::Popup::default_response_id(resp);
+    let before = egui::Popup::is_id_open(&resp.ctx, id);
     egui::Popup::context_menu(resp).frame(egui::Frame::NONE).show(|ui| {
         inside(ui, 268.0, false, add);
         if picked(ui.ctx()) {
             ui.close();
         }
     });
+    if before && !egui::Popup::is_id_open(&resp.ctx, id) {
+        motion::left(&resp.ctx, egui::LayerId::new(egui::Order::Foreground, id));
+    }
 }
 
 /// Whether a line was just picked, which closes its menu with the keys too.

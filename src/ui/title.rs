@@ -109,7 +109,7 @@ impl Screens {
 
     /// The stage of a title without artwork: its thumbnail, large and dim.
     fn still_scene(&mut self, ui: &mut Ui, f: &Flow, t: &Title, base: f32) {
-        let full = Rect::from_min_size(f.origin, vec2(f.width, base));
+        let full = Rect::from_min_size(f.origin - vec2(0.0, f.rise), vec2(f.width, base + f.rise.max(0.0)));
         let thumb = t.items.iter().map(|i| &i.video.thumb).find(|t| t.file != 0 || !t.mini.is_empty()).cloned();
         if let Some((tex, _)) = thumb.and_then(|p| self.images.get(&self.core, &p)) {
             parts::cover(ui, full, &tex, CornerRadius::ZERO, Color32::from_gray(90));
@@ -146,6 +146,9 @@ impl Screens {
         let start = list.iter().position(|(e, _)| season == first && Some(*e) == next.name.episode).unwrap_or(0);
         let wide = (self.poster_width(f) * 1.9).clamp(260.0, 400.0);
         let card = vec2(wide, wide * 9.0 / 16.0 + 82.0);
+        let whole = ui.opacity();
+        let (here, _) = parts::arrive(ui, ui.scope_id().with(("season comes", &t.key, season)));
+        ui.set_opacity(whole * here);
         self.row(ui, f, &format!("episodes {} {season}", t.key), list.len(), card, 20.0, start, |me, ui, i, r| {
             let (number, copies) = &list[i];
             let item = copies.iter().find(|c| c.video.key() == next.video.key()).unwrap_or(&copies[0]);
@@ -184,6 +187,7 @@ impl Screens {
             }
             resp
         });
+        ui.set_opacity(whole);
         f.y += 26.0;
     }
 

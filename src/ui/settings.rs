@@ -168,10 +168,11 @@ impl Screens {
                 let resp = ui.interact(r, ui.scope_id().with(("part", i)), Sense::click());
                 let on = i == self.section;
                 resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, *name));
-                let t = lift(ui, &resp, self.keys);
-                ui.painter().rect_filled(r, 12.0, Color32::from_white_alpha(if on { 26 } else { (14.0 * t) as u8 }));
+                let chosen = motion::ease(ui.ctx(), resp.id.with("on"), on, 0.2, 0.2);
+                let t = lift(ui, &resp, self.keys).max(chosen);
+                ui.painter().rect_filled(r, 12.0, Color32::from_white_alpha((14.0 * t + 12.0 * chosen) as u8));
                 parts::halo(ui, &resp, r.shrink(3.0), 10.0);
-                let ink = if on { theme::TEXT } else { parts::mix(theme::FAINT, theme::TEXT, t) };
+                let ink = parts::mix(theme::FAINT, theme::TEXT, t);
                 ui.painter().text(pos2(r.left() + 14.0, r.center().y), Align2::LEFT_CENTER, name, theme::strong(15.0), ink);
                 if resp.clicked() {
                     self.open_section(i);
@@ -180,7 +181,6 @@ impl Screens {
             f.y = y - f.origin.y;
             self.fence = Some((f.origin.x + f.gutter + wide, ui.scope_id().with(("part", self.section))));
             let left = f.gutter + wide + 54.0;
-            heading(ui, f.origin + vec2(left, top + 8.0), PARTS[self.section], 24.0);
             (left, top + 54.0)
         } else {
             let resp = parts::selector(ui, "part", f.at(f.gutter - 12.0) + vec2(0.0, 54.0), PARTS[self.section], 18.0, true);
@@ -189,6 +189,14 @@ impl Screens {
             }
             (f.gutter, top + 104.0)
         };
+        // Another part comes in softly, and its name with it.
+        let whole = ui.opacity();
+        let (t, _) = parts::arrive(ui, ui.scope_id().with(("part comes", self.section)));
+        ui.set_opacity(whole * t);
+        if beside {
+            heading(ui, f.origin + vec2(left, top + 8.0), PARTS[self.section], 24.0);
+        }
+        y += 10.0 * (1.0 - t);
         let mut rows = Rows { left: f.origin.x + left, width: (f.width - left - f.gutter).min(780.0), y: f.origin.y + y, first: true };
         match self.section {
             0 => {

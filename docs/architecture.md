@@ -70,6 +70,7 @@ power, fonts. `update/` has how each of them is replaced.
 | `images.rs` | Pictures, decoded off the UI thread, the least recently seen ones dropped. |
 | `ui/mod.rs` | The pages and the way between them, the top bar, rows and cards, keyboard focus. |
 | `ui/home.rs`, `title.rs`, `library.rs`, `settings.rs`, `player.rs` | One page each, or a few alike, in [egui](https://github.com/emilk/egui). |
+| `ui/motion.rs` | How things come and go: the curves, one page giving way to the next. |
 | `ui/parts.rs`, `theme.rs` | The pieces they are made of: colours, type, buttons, cards, fades. |
 | `update.rs` | New versions: looked for, fetched, checked, put in place, and taken back. |
 | `update/files.rs`, `update/bundle.rs` | The same, for a folder on Windows and for `TMPlayer.app`. |
@@ -118,6 +119,20 @@ agree, since a wrong poster is worse than none.
 egui moves the focus to what lies within a quarter circle of it. On a page of rows there may be
 nothing there, so up and down are worked out here: the nearest row, then what is closest in it.
 Left and right stay within a row. The view follows whatever the keys arrive at.
+
+## Motion
+
+Nothing appears or goes in a single frame. Whatever can be there or not asks `motion::ease` how
+much of it is, and is drawn while that is more than nothing, so it can turn around halfway. What
+is on its way out takes no clicks and no keys.
+
+- **Pages.** The shapes of the last frame of the old page are kept and drawn once more, fainter
+  each time, over the new one. The new one is the real one from its first frame on.
+- **Videos.** The title's picture goes dark while a video opens, and lifts from it once there is a
+  frame. On the way out it goes dark with the controls as they were.
+- **Subtitles** move up with the controls, half a percent at a time.
+- **At rest nothing is drawn.** `motion` asks for the next frame only until it has arrived.
+- **Reduced motion** in the system's settings makes every one of these take no time.
 
 ## Casting
 
