@@ -1,12 +1,12 @@
 #!/bin/bash
 # Downloads the native libraries TMPlayer loads at run time into ./natives, for macOS on Apple silicon.
 # They come from public registries at a pinned version and are refused if the hash differs. The same
-# versions as on Windows: see fetch-natives.ps1.
+# TDLib as on Windows, see fetch-natives.ps1. libmpv is newer here: before 0.6.0 it has no sound on macOS 27.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-mpv_url=https://repo1.maven.org/maven2/org/openani/mediamp/mediamp-mpv-runtime-macos-arm64/0.5.2/mediamp-mpv-runtime-macos-arm64-0.5.2.jar
-mpv_sha256=1ed2def130d751d5c14add0995726670de6426bc4cf868353e963a5c363a656f
+mpv_url=https://repo1.maven.org/maven2/org/openani/mediamp/mediamp-mpv-runtime-macos-arm64/0.6.0/mediamp-mpv-runtime-macos-arm64-0.6.0.jar
+mpv_sha256=c78f9153037af9839f692ae61188bf4298a4b56b0d8d0fddbc58d1fdb07ff8e0
 td_url=https://registry.npmjs.org/@prebuilt-tdlib/darwin-arm64/-/darwin-arm64-0.1008070.0.tgz
 td_sha512=0a7e3f7e48131bb35bdea7594e5ad1268a7aa7e0b6de389159b21c757a1eea146c2f2ed86947868378127cb9dd1029265e2cea979ce12fc6b14c8dbbee556ffa
 
