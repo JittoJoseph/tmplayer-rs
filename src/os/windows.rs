@@ -101,6 +101,9 @@ pub fn cpu_seconds() -> f64 {
 /// Whether the app draws the window's buttons and its edges to pull at.
 pub const OWN_FRAME: bool = true;
 
+/// Whether going back from a video ends fullscreen too. Here that takes no time.
+pub const VIDEO_LEAVES_FULL: bool = true;
+
 /// Whether the window is fullscreen or about to be.
 static FULL: AtomicBool = AtomicBool::new(false);
 

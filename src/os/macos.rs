@@ -121,6 +121,10 @@ pub fn writable(folder: &Path) -> bool {
 /// The window has the three buttons of every Mac window, and is pulled at its own edges.
 pub const OWN_FRAME: bool = false;
 
+/// Whether going back from a video ends fullscreen too. macOS takes its time to shrink the window, and
+/// would do it with the dark picture a video ends in. So the pages come up in fullscreen.
+pub const VIDEO_LEAVES_FULL: bool = false;
+
 /// How far from the top their middle is: where the bar has its own.
 const MIDDLE: f64 = 32.0;
 const LEFT: f64 = 22.0;

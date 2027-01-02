@@ -405,7 +405,7 @@ impl Screens {
                 self.close(mpv);
                 match then {
                     Some((v, queue)) => self.play(&v, queue),
-                    None => out.leave_fullscreen = true,
+                    None => out.leave_fullscreen = os::VIDEO_LEAVES_FULL,
                 }
                 ctx.request_repaint();
             }
@@ -453,7 +453,7 @@ impl Screens {
             self.turn.draw_old(ui);
             if ui.input(|i| i.key_pressed(Key::Escape) || i.key_pressed(Key::Backspace)) {
                 self.opening = None;
-                out.leave_fullscreen = true;
+                out.leave_fullscreen = os::VIDEO_LEAVES_FULL;
             }
         } else {
             let auth = core.model().auth.clone();
