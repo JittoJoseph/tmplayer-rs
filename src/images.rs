@@ -45,6 +45,19 @@ struct Queue {
     changed: Condvar,
 }
 
+/// The colours of chats without a photo as Telegram Desktop has them, top and foot, in Telegram's order.
+const FACES: [([u8; 3], [u8; 3]); 7] = [
+    ([0xff, 0x84, 0x5e], [0xd4, 0x52, 0x46]),
+    ([0xfe, 0xbb, 0x5b], [0xf6, 0x81, 0x36]),
+    ([0xb6, 0x94, 0xf9], [0x6c, 0x61, 0xdf]),
+    ([0x9a, 0xd1, 0x64], [0x46, 0xba, 0x43]),
+    ([0x5b, 0xcb, 0xe3], [0x35, 0x9a, 0xd4]),
+    ([0x5c, 0xaf, 0xfa], [0x40, 0x8a, 0xcf]),
+    ([0xff, 0x8a, 0xac], [0xd9, 0x55, 0x74]),
+];
+/// Saved Messages has this one.
+pub const BLUE: u8 = 5;
+
 pub struct Images {
     slots: HashMap<Key, Slot>,
     work: Sender<Work>,
@@ -52,6 +65,7 @@ pub struct Images {
     made: Receiver<(Key, Option<Made>)>,
     frame: u64,
     shade: Option<TextureHandle>,
+    faces: [Option<TextureHandle>; FACES.len()],
 }
 
 /// Bytes of pictures handed to the GPU in one frame at most, so a screenful arriving at once
@@ -209,10 +223,9 @@ impl Images {
                 }
             });
         }
-        Images { slots: HashMap::new(), work, web, made, frame: 0, shade: None }
+        Images { slots: HashMap::new(), work, web, made, frame: 0, shade: None, faces: Default::default() }
     }
 
-    /// Once a frame, before anything is drawn.
     /// Dark at the foot and clear from the middle up, to stretch over a picture with words on it.
     /// A picture of its own, as only those can have round corners.
     pub fn shade(&mut self, ctx: &Context) -> TextureHandle {
@@ -227,6 +240,22 @@ impl Images {
             .clone()
     }
 
+    /// What a chat without a photo is shown on.
+    pub fn face(&mut self, ctx: &Context, colour: u8) -> TextureHandle {
+        let n = colour as usize % FACES.len();
+        self.faces[n]
+            .get_or_insert_with(|| {
+                let (top, foot) = FACES[n];
+                let at = |i: usize| {
+                    let part = |c: usize| (top[c] as f32 + (foot[c] as f32 - top[c] as f32) * i as f32 / 31.0).round() as u8;
+                    Color32::from_rgb(part(0), part(1), part(2))
+                };
+                ctx.load_texture("face", ColorImage::new([1, 32], (0..32).map(at).collect()), TextureOptions::LINEAR)
+            })
+            .clone()
+    }
+
+    /// Once a frame, before anything is drawn.
     pub fn begin(&mut self, ctx: &Context, core: &Core) {
         self.frame += 1;
         for (id, path) in core.pictures.1.try_iter() {

@@ -11,6 +11,7 @@ mod settings;
 mod sources;
 pub mod theme;
 mod title;
+mod welcome;
 mod wheel;
 
 use std::collections::HashMap;
@@ -65,7 +66,8 @@ enum Far {
 #[derive(Clone, Debug, PartialEq)]
 enum Scene {
     Page(Page),
-    SignIn,
+    /// Signing in, and what is asked after it.
+    Welcome,
     /// A video, or the wait for one.
     Video,
 }
@@ -136,6 +138,7 @@ pub struct Screens {
     asked: (String, Instant),
     toast: Option<(String, bool, Instant)>,
     form: String,
+    welcome: welcome::State,
     sure: bool,
     updates: Arc<Updates>,
     /// The viewer wants the update now.
@@ -271,6 +274,7 @@ impl Screens {
             asked: (String::new(), Instant::now()),
             toast: None,
             form: String::new(),
+            welcome: Default::default(),
             sure: false,
             updates,
             restart: false,
@@ -453,14 +457,13 @@ impl Screens {
             }
         } else {
             let auth = core.model().auth.clone();
-            // While Telegram starts, what was here last time already is.
-            if auth == Auth::Ready || auth == Auth::Starting && !self.before.is_empty() {
-                self.shell(ui, &mut out, fullscreen);
-            } else {
+            if self.asks(&auth) {
                 self.turn.draw_old(ui);
                 ui.set_opacity(self.turn.new_one());
-                self.sign_in(ui, auth);
+                self.welcome(ui, auth, &mut out);
                 ui.set_opacity(1.0);
+            } else {
+                self.shell(ui, &mut out, fullscreen);
             }
             if ui.input(|i| i.key_pressed(Key::F11)) {
                 out.toggle_fullscreen = true;
@@ -504,11 +507,11 @@ impl Screens {
         if self.player.is_some() || self.opening.is_some() {
             return Scene::Video;
         }
-        let auth = &self.core.model().auth;
-        if *auth == Auth::Ready || *auth == Auth::Starting && !self.before.is_empty() {
-            Scene::Page(self.pages.last().cloned().unwrap_or(Page::Home))
+        let auth = self.core.model().auth.clone();
+        if self.asks(&auth) {
+            Scene::Welcome
         } else {
-            Scene::SignIn
+            Scene::Page(self.pages.last().cloned().unwrap_or(Page::Home))
         }
     }
 
@@ -858,101 +861,6 @@ impl Screens {
         p.circle_filled(pos2(r.left() + 18.0, r.top() + 21.0), 4.0, if *good { theme::ACCENT } else { theme::BAD });
         p.galley(r.min + vec2(32.0, 12.0), g, theme::TEXT);
         ui.ctx().request_repaint_after(Duration::from_secs_f32(left.max(0.0) + 0.01));
-    }
-
-    // Signing in.
-
-    fn sign_in(&mut self, ui: &mut Ui, auth: Auth) {
-        let core = self.core.clone();
-        let (error, busy) = {
-            let m = core.model();
-            (m.auth_error.clone(), m.auth_busy)
-        };
-        let width = 380.0;
-        let full = ui.max_rect();
-        let area = Rect::from_min_size(pos2(full.center().x - width / 2.0, full.top() + (full.height() * 0.22).max(24.0)), vec2(width, full.height() * 0.75));
-        ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
-            let heading = |ui: &mut Ui, title: &str, text: &str| {
-                ui.label(RichText::new(title).font(theme::display(28.0)));
-                ui.add_space(2.0);
-                ui.label(RichText::new(text).color(theme::SOFT));
-                ui.add_space(14.0);
-            };
-            let mut typed = |ui: &mut Ui, hint: &str, secret: bool, go: &str| -> Option<String> {
-                let edit = egui::TextEdit::singleline(&mut self.form).hint_text(hint).password(secret).desired_width(f32::INFINITY).margin(vec2(12.0, 10.0));
-                let r = ui.add(edit);
-                if !r.has_focus() && !r.lost_focus() {
-                    r.request_focus();
-                }
-                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                ui.add_space(4.0);
-                let click = primary(ui, if busy { "One moment" } else { go }, !busy && !self.form.trim().is_empty());
-                (click || enter && !busy && !self.form.trim().is_empty()).then(|| std::mem::take(&mut self.form))
-            };
-            match auth {
-                Auth::Starting => {
-                    ui.vertical_centered(|ui| ui.add(egui::Spinner::new().size(36.0).color(theme::SOFT)));
-                }
-                Auth::Busy => {
-                    heading(ui, "TMPlayer is already open", "Both apps use the same Telegram sign in, and only one can have it open. Close the other TMPlayer and this one goes on by itself.");
-                    let every = Duration::from_secs(2);
-                    if self.asked.1.elapsed() > every {
-                        self.asked.1 = Instant::now();
-                        core.connect();
-                    }
-                    ui.ctx().request_repaint_after(every);
-                }
-                Auth::Failed(e) => {
-                    heading(ui, "Telegram could not start", &e);
-                    if primary(ui, "Try again", true) {
-                        core.connect();
-                    }
-                }
-                Auth::Closed => {
-                    heading(ui, "Signed out", "Sign in again to see your chats.");
-                    if primary(ui, "Sign in", true) {
-                        core.connect();
-                    }
-                }
-                Auth::Phone => {
-                    heading(ui, "Sign in to Telegram", "TMPlayer plays the videos in your own chats. Scan a code with your phone, or type your number.");
-                    if primary(ui, "Show a QR code", !busy) {
-                        core.sign_in(json!({"@type": "requestQrCodeAuthentication", "other_user_ids": []}));
-                    }
-                    ui.add_space(14.0);
-                    if let Some(n) = typed(ui, "Phone number, with country code", false, "Send me a code") {
-                        core.sign_in(json!({"@type": "setAuthenticationPhoneNumber", "phone_number": n.trim(), "settings": null}));
-                    }
-                }
-                Auth::Qr(link) => {
-                    heading(ui, "Scan with your phone", "In Telegram on your phone: Settings, Devices, Link Desktop Device.");
-                    qr(ui, &link);
-                    ui.add_space(14.0);
-                    ui.label(RichText::new("Or type your number instead").color(theme::SOFT));
-                    if let Some(n) = typed(ui, "Phone number, with country code", false, "Send me a code") {
-                        core.sign_in(json!({"@type": "setAuthenticationPhoneNumber", "phone_number": n.trim(), "settings": null}));
-                    }
-                }
-                Auth::Code(how) => {
-                    heading(ui, "Enter the code", &how);
-                    if let Some(c) = typed(ui, "Code", false, "Continue") {
-                        core.sign_in(json!({"@type": "checkAuthenticationCode", "code": c.trim()}));
-                    }
-                }
-                Auth::Password(hint) => {
-                    let text = if hint.is_empty() { "This account has two step verification.".into() } else { format!("This account has two step verification. Your hint: {hint}") };
-                    heading(ui, "Enter your password", &text);
-                    if let Some(p) = typed(ui, "Password", true, "Continue") {
-                        core.sign_in(json!({"@type": "checkAuthenticationPassword", "password": p}));
-                    }
-                }
-                Auth::Ready => {}
-            }
-            if let Some(e) = error {
-                ui.add_space(8.0);
-                ui.label(RichText::new(e).color(theme::BAD));
-            }
-        });
     }
 
     // The frame around the pages.
@@ -1628,43 +1536,49 @@ impl Screens {
 
     /// The round picture of a chat, or its first letter.
     fn face(&mut self, ui: &Ui, r: Rect, c: &Chat) {
-        if let Some((t, _)) = self.images.get(&self.core, &c.photo) {
-            egui::Image::new(&t).corner_radius(CornerRadius::same((r.width() / 2.0).min(255.0) as u8)).paint_at(ui, r);
+        self.face_with(ui, r, c, 2);
+    }
+
+    /// The chat's photo, or what Telegram shows for one without: up to `most` letters on its colour.
+    fn face_with(&mut self, ui: &Ui, r: Rect, c: &Chat, most: usize) {
+        let round = CornerRadius::same((r.width() / 2.0).min(255.0) as u8);
+        let own = c.id != 0 && c.id == crate::shelf::saved();
+        if let Some((t, _)) = self.images.get(&self.core, &c.photo).filter(|_| !own) {
+            egui::Image::new(&t).corner_radius(round).paint_at(ui, r);
             return;
         }
-        const INKS: [Color32; 6] = [
-            Color32::from_rgb(58, 92, 128), Color32::from_rgb(112, 76, 120), Color32::from_rgb(52, 110, 98), Color32::from_rgb(132, 86, 62), Color32::from_rgb(92, 84, 140), Color32::from_rgb(120, 70, 84),
-        ];
-        ui.painter().circle_filled(r.center(), r.width() / 2.0, INKS[(c.id.unsigned_abs() % 6) as usize]);
-        let first = c.title.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().to_string()).unwrap_or_default();
-        ui.painter().text(r.center(), Align2::CENTER_CENTER, first, theme::display(r.width() * 0.4), theme::TEXT);
-    }
-}
-
-fn primary(ui: &mut Ui, text: &str, on: bool) -> bool {
-    let ink = if on { theme::INK } else { theme::FAINT };
-    let b = egui::Button::new(RichText::new(text).font(theme::strong(15.0)).color(ink)).fill(if on { Color32::from_gray(240) } else { theme::PANEL }).corner_radius(23.0);
-    let size = vec2(ui.available_width(), 46.0);
-    ui.add_enabled_ui(on, |ui| ui.add_sized(size, b).clicked()).inner
-}
-
-fn qr(ui: &mut Ui, text: &str) {
-    let Ok(code) = qrcode::QrCode::new(text.as_bytes()) else { return };
-    let n = code.width();
-    let (r, _) = ui.allocate_exact_size(vec2(236.0, 236.0), Sense::hover());
-    ui.painter().rect_filled(r, 12.0, Color32::WHITE);
-    let cell = (r.width() - 32.0) / n as f32;
-    for (i, c) in code.to_colors().into_iter().enumerate() {
-        if c == qrcode::Color::Dark {
-            let at = r.min + vec2(16.0 + (i % n) as f32 * cell, 16.0 + (i / n) as f32 * cell);
-            ui.painter().rect_filled(Rect::from_min_size(at, vec2(cell + 0.3, cell + 0.3)), 0.0, Color32::BLACK);
+        let colour = if own { crate::images::BLUE } else { c.colour };
+        egui::Image::new(&self.images.face(ui.ctx(), colour)).corner_radius(round).paint_at(ui, r);
+        if own {
+            // The bookmark, in a square of 24.
+            let k = r.width() * 0.46 / 24.0;
+            let at = |x: f32, y: f32| r.center() + vec2(x - 12.0, y - 12.0) * k;
+            let line = vec![at(6.6, 4.2), at(17.4, 4.2), at(17.8, 4.7), at(17.8, 19.9), at(12.0, 16.2), at(6.2, 19.9), at(6.2, 4.7)];
+            ui.painter().add(egui::Shape::closed_line(line, Stroke::new(2.1 * k, Color32::WHITE)));
+            return;
         }
+        ui.painter().text(r.center(), Align2::CENTER_CENTER, initials(&c.title, most), theme::strong(r.width() * 13.0 / 33.0), Color32::WHITE);
     }
+}
+
+/// The first letters of the first word and of the last.
+fn initials(name: &str, most: usize) -> String {
+    let mut all = name.split_whitespace().filter_map(|w| w.chars().find(|c| c.is_alphanumeric()));
+    let ends = [all.next(), all.next_back()];
+    ends.into_iter().flatten().take(most).flat_map(char::to_uppercase).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_has_up_to_two_letters() {
+        for (name, two) in [("Weekend Club", "WC"), ("anu", "A"), ("The Old Harbour Group", "TG"), ("\u{1f3ac} clips", "C"), ("(new) *videos*", "NV"), ("", ""), ("\u{0}\u{202e} ...", "")] {
+            assert_eq!(initials(name, 2), two);
+        }
+        assert_eq!(initials("Weekend Club", 1), "W");
+    }
 
     #[test]
     fn two_lists_make_one() {

@@ -31,6 +31,8 @@ pub struct Settings {
     /// x, y, width, height in pixels, and whether it was maximised.
     pub window: Option<(i32, i32, u32, u32, bool)>,
     pub chats: Sources,
+    /// Which chats they are is still to be asked.
+    pub choose: bool,
 }
 
 /// Which chats the library is made from: all but some, or only some.
@@ -89,6 +91,7 @@ impl Default for Settings {
             subtitles_key: String::new(),
             window: None,
             chats: Sources::default(),
+            choose: false,
         }
     }
 }
@@ -223,7 +226,11 @@ impl Store {
                 let _ = std::fs::rename(&path, path.with_extension("damaged.json"));
                 Data::default()
             }),
-            Err(_) => Data::default(),
+            Err(e) => {
+                let mut new = Data::default();
+                new.settings.choose = e.kind() == std::io::ErrorKind::NotFound;
+                new
+            }
         };
         let inner = Arc::new(Inner { path, data: Mutex::new(data), dirty: Mutex::new(false), changed: Condvar::new() });
         let weak = Arc::downgrade(&inner);

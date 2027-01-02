@@ -32,8 +32,8 @@ pub enum Auth {
     Phone,
     /// A link to show as a QR code, for a phone that is signed in to scan.
     Qr(String),
-    /// Where Telegram says it sent the code.
-    Code(String),
+    /// Where Telegram says it sent the code, and how many digits it has, 0 if that is not known.
+    Code(String, usize),
     Password(String),
     Ready,
     /// The session is open in the other app.
@@ -52,6 +52,10 @@ pub struct Chat {
     pub locked: bool,
     /// Telegram's search leaves these out, and so do the lists here.
     pub secret: bool,
+    /// Which of Telegram's seven colours it has where it has no photo.
+    pub colour: u8,
+    /// The same as Telegram told it, which may be one of its newer colours.
+    pub accent: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -61,6 +65,18 @@ pub enum FeedKey {
 }
 
 const SAVED: &str = "Saved Messages";
+
+/// Telegram's newer colours, and the one of the first seven each is most like.
+fn accents(v: &Value) -> HashMap<i64, u8> {
+    v.as_array().into_iter().flatten().filter_map(|c| Some((c["id"].as_i64()?, c["built_in_accent_color_id"].as_u64().filter(|n| *n < 7)? as u8))).collect()
+}
+
+fn colour(accent: i64, chat: i64, newer: &HashMap<i64, u8>) -> u8 {
+    match accent {
+        0..7 => accent as u8,
+        _ => newer.get(&accent).copied().unwrap_or((chat.unsigned_abs() % 7) as u8),
+    }
+}
 
 /// The chat with oneself has one's own name at TDLib, and another one in every Telegram app.
 fn named(c: &Chat) -> Chat {
@@ -199,6 +215,7 @@ impl Feed {
 
 #[derive(Default)]
 pub struct Model {
+    accents: HashMap<i64, u8>,
     pub auth: Auth,
     /// What went wrong with the last thing typed while signing in.
     pub auth_error: Option<String>,
@@ -517,7 +534,9 @@ impl Core {
                 let c = &v["chat"];
                 let id = int(&c["id"]);
                 let mut m = self.model();
-                m.chats.insert(id, Chat { id, title: c["title"].as_str().unwrap_or("").into(), photo: photo(&c["photo"]), order: 0, locked: c["has_protected_content"] == true, secret: c["type"]["@type"] == "chatTypeSecret" });
+                let accent = int(&c["accent_color_id"]);
+                let colour = colour(accent, id, &m.accents);
+                m.chats.insert(id, Chat { id, colour, accent, title: c["title"].as_str().unwrap_or("").into(), photo: photo(&c["photo"]), order: 0, locked: c["has_protected_content"] == true, secret: c["type"]["@type"] == "chatTypeSecret" });
                 for p in c["positions"].as_array().into_iter().flatten() {
                     m.set_position(id, p);
                 }
@@ -547,6 +566,21 @@ impl Core {
             "updateChatHasProtectedContent" => {
                 if let Some(c) = self.model().chats.get_mut(&int(&v["chat_id"])) {
                     c.locked = v["has_protected_content"] == true;
+                }
+            }
+            "updateChatAccentColors" => {
+                let mut m = self.model();
+                let (id, accent) = (int(&v["chat_id"]), int(&v["accent_color_id"]));
+                let colour = colour(accent, id, &m.accents);
+                if let Some(c) = m.chats.get_mut(&id) {
+                    (c.colour, c.accent) = (colour, accent);
+                }
+            }
+            "updateAccentColors" => {
+                let m = &mut *self.model();
+                m.accents = accents(&v["colors"]);
+                for c in m.chats.values_mut() {
+                    c.colour = colour(c.accent, c.id, &m.accents);
                 }
             }
             "updateChatPhoto" => {
@@ -606,17 +640,19 @@ impl Core {
         let mut m = self.model();
         m.auth_busy = false;
         m.auth_error = None;
+        let signing = matches!(m.auth, Auth::Phone | Auth::Qr(_) | Auth::Code(..) | Auth::Password(_));
         m.auth = match kind {
             "authorizationStateWaitPhoneNumber" => Auth::Phone,
             "authorizationStateWaitOtherDeviceConfirmation" => Auth::Qr(s["link"].as_str().unwrap_or("").into()),
             "authorizationStateWaitCode" => Auth::Code(
                 match s["code_info"]["type"]["@type"].as_str().unwrap_or("") {
-                    "authenticationCodeTypeTelegramMessage" => "Telegram sent a code to your other devices.",
-                    "authenticationCodeTypeSms" => "Telegram sent a code by SMS.",
-                    "authenticationCodeTypeCall" => "Telegram is calling you with a code.",
-                    _ => "Telegram sent you a code.",
+                    "authenticationCodeTypeTelegramMessage" => "It is in your Telegram app",
+                    "authenticationCodeTypeSms" => "It comes by SMS",
+                    "authenticationCodeTypeCall" => "Telegram is calling you with it",
+                    _ => "Telegram sent it to you",
                 }
                 .into(),
+                s["code_info"]["type"]["length"].as_u64().filter(|n| (4..=8).contains(n)).unwrap_or(0) as usize,
             ),
             "authorizationStateWaitPassword" => Auth::Password(s["password_hint"].as_str().unwrap_or("").into()),
             "authorizationStateReady" => Auth::Ready,
@@ -625,6 +661,9 @@ impl Core {
             _ => Auth::Failed("This account needs a step this app does not know. Sign in with the Telegram app first.".into()),
         };
         let ready = m.auth == Auth::Ready;
+        if ready && signing {
+            self.store.edit(|d| d.settings.choose = true);
+        }
         drop(m);
         if ready {
             self.load_chats(td);
@@ -1197,6 +1236,15 @@ mod tests {
             m.feeds.insert(k.clone(), f);
         }
         m
+    }
+
+    #[test]
+    fn every_chat_has_one_of_seven_colours() {
+        let newer = accents(&json!([{"id": 12, "built_in_accent_color_id": 3}, {"id": 13, "built_in_accent_color_id": 99}, {"id": "x"}, null, 7]));
+        assert_eq!(newer, HashMap::from([(12, 3)]));
+        assert!(accents(&json!("garbage")).is_empty());
+        assert_eq!((colour(6, 1, &newer), colour(12, 1, &newer), colour(13, 15, &newer)), (6, 3, 1));
+        assert!([i64::MIN, -1, 7, i64::MAX].iter().all(|&n| colour(n, n, &newer) < 7));
     }
 
     #[test]

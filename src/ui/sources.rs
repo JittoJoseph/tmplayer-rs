@@ -78,7 +78,7 @@ impl Screens {
 
     /// The chats, those with the most of the latest videos first, and how many that are. One that
     /// is archived is here too if it has any.
-    fn chats_with_videos(&self, now: &Sources) -> (Vec<Chat>, HashMap<i64, usize>) {
+    pub(super) fn chats_with_videos(&self, now: &Sources) -> (Vec<Chat>, HashMap<i64, usize>) {
         let mut m = self.core.model();
         let mut count: HashMap<i64, usize> = HashMap::new();
         for v in m.feed(&FeedKey::Everywhere(String::new())).map_or(&[][..], |x| x.videos()) {

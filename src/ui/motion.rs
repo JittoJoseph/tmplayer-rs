@@ -20,6 +20,10 @@ pub fn set_calm(calm: bool) {
     CALM.store(calm, Ordering::Relaxed);
 }
 
+pub fn calm() -> bool {
+    CALM.load(Ordering::Relaxed)
+}
+
 /// Fast at first, and gently to its place.
 pub fn out(t: f32) -> f32 {
     1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
@@ -49,7 +53,7 @@ fn passed(ctx: &Context) -> f32 {
 pub fn travel(ctx: &Context, id: Id, on: bool, come: f32, go: f32) -> f32 {
     let pass = ctx.cumulative_pass_nr();
     let (before, last) = ctx.data(|d| d.get_temp::<(f32, u64)>(id)).unwrap_or((0.0, u64::MAX));
-    let (come, go) = if CALM.load(Ordering::Relaxed) { (0.0, 0.0) } else { (come, go) };
+    let (come, go) = if calm() { (0.0, 0.0) } else { (come, go) };
     // Asked for twice in a frame, it moves once.
     let now = if last == pass { before } else { step(before, on, passed(ctx), come, go) };
     ctx.data_mut(|d| d.insert_temp(id, (now, pass)));
