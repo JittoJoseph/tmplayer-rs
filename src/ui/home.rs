@@ -66,7 +66,7 @@ impl Screens {
         for (video, at) in done {
             let Some(t) = self.title_of(&Arc::new(video)).filter(|t| t.show()) else { continue };
             let (item, place) = t.next(&core.store.get());
-            let seen = core.store.get().watch.get(&item.video.key()).is_some_and(|w| w.finished);
+            let seen = core.store.get().seen(&item.video).is_some_and(|w| w.finished);
             if place == 0.0 && !seen && !t.finished(&core.store.get()) {
                 go_on.push(Next { title: Some(t), video: item.video, place: 0.0, at });
             }
@@ -188,7 +188,7 @@ impl Screens {
             self.video_menu_lines(ui, &n.video, &[]);
         });
         if resp.clicked() {
-            let item = t.items.iter().find(|i| i.video.key() == n.video.key()).cloned().unwrap_or_else(|| t.newest().clone());
+            let item = t.items.iter().find(|i| i.video.same(&n.video)).cloned().unwrap_or_else(|| t.newest().clone());
             self.play(&n.video, t.queue(&item));
         }
         resp

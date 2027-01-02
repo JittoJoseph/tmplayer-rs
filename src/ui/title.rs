@@ -48,7 +48,7 @@ impl Screens {
             bx = r.rect.right() + 12.0;
             parts::menu(&r, 380.0, |ui| {
                 for c in &copies {
-                    if parts::option(ui, &copy_facts(c), &bytes(c.video.size), c.video.key() == next.video.key()) {
+                    if parts::option(ui, &copy_facts(c), &bytes(c.video.size), c.video.same(&next.video)) {
                         self.copies.insert(t.key.clone(), c.video.key());
                     }
                 }
@@ -151,7 +151,7 @@ impl Screens {
         ui.set_opacity(whole * here);
         self.row(ui, f, &format!("episodes {} {season}", t.key), list.len(), card, 20.0, start, |me, ui, i, r| {
             let (number, copies) = &list[i];
-            let item = copies.iter().find(|c| c.video.key() == next.video.key()).unwrap_or(&copies[0]);
+            let item = copies.iter().find(|c| c.video.same(&next.video)).unwrap_or(&copies[0]);
             let about = known.as_ref().and_then(|k| k.iter().find(|e| e.number == *number));
             let name = about.map(|e| e.title.as_str()).filter(|n| !n.is_empty()).unwrap_or(&item.name.episode_title);
             let first = if name.is_empty() { item.name.code() } else { format!("{number}. {name}") };

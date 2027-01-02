@@ -498,6 +498,7 @@ impl Core {
             let core = self.clone();
             td.then(json!({"@type": "getMe"}), move |a| {
                 if let Ok(u) = a {
+                    crate::shelf::set_saved(u["id"].as_i64().unwrap_or(0));
                     core.model().me = format!("{} {}", u["first_name"].as_str().unwrap_or(""), u["last_name"].as_str().unwrap_or("")).trim().into();
                     (core.wake)();
                 }
@@ -785,11 +786,12 @@ impl Core {
             return false;
         }
         let fresh = self.store.edit(|d| {
-            let known = d.downloads.iter_mut().find(|x| x.video.key() == video.key());
+            let known = d.downloads.iter_mut().find(|x| x.video.same(video));
             match known {
                 Some(x) if x.error.is_none() && x.saved.as_ref().is_none_or(|p| p.exists()) => false,
                 Some(x) => {
-                    (x.error, x.saved) = (None, None);
+                    // It may be there from another chat.
+                    *x = Download { video: video.clone(), added: x.added, ..Default::default() };
                     true
                 }
                 None => {

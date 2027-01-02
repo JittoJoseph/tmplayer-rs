@@ -63,7 +63,7 @@ impl Screens {
 
         let work = self.work(&t.name).here();
         let known = work.as_ref().and_then(|w| self.meta.season(w, self.guide.season).here());
-        let like = t.items.iter().find(|i| i.video.key() == playing.key()).cloned().unwrap_or(Item { video: playing.clone(), name: now });
+        let like = t.items.iter().find(|i| i.video.same(&playing)).cloned().unwrap_or(Item { video: playing.clone(), name: now });
         let queue = t.queue(&like);
         let list: Vec<(u32, Item, f32, bool, f64)> = all.iter().filter(|(k, _)| k.0 == self.guide.season).map(|(k, copies)| self.copy_for(k.1, copies, &queue)).collect();
 
@@ -139,9 +139,9 @@ impl Screens {
     fn copy_for(&self, number: u32, copies: &[Item], queue: &[Arc<Video>]) -> (u32, Item, f32, bool, f64) {
         let begun = {
             let d = self.core.store.get();
-            copies.iter().filter_map(|c| Some((c, d.watch.get(&c.video.key())?.updated))).max_by_key(|(_, at)| *at).map(|(c, _)| c.clone())
+            copies.iter().filter_map(|c| Some((c, d.seen(&c.video)?.updated))).max_by_key(|(_, at)| *at).map(|(c, _)| c.clone())
         };
-        let item = begun.unwrap_or_else(|| copies.iter().find(|c| queue.iter().any(|q| q.key() == c.video.key())).unwrap_or(&copies[0]).clone());
+        let item = begun.unwrap_or_else(|| copies.iter().find(|c| queue.iter().any(|q| q.same(&c.video))).unwrap_or(&copies[0]).clone());
         let (part, seen, length) = self.watched(&item.video);
         (number, item, part, seen, length)
     }

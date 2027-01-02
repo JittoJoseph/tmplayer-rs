@@ -1,7 +1,8 @@
 //! Messages put together into titles: the copies of one video, and the episodes of one show.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
 
 use crate::media::Video;
@@ -19,7 +20,7 @@ pub struct Title {
     pub key: String,
     /// The name of the newest of its videos.
     pub name: Arc<Name>,
-    /// The newest first.
+    /// The newest first, with every message a file is in. What is shown goes by [`Title::copies`].
     pub items: Vec<Item>,
 }
 
@@ -43,6 +44,30 @@ impl Names {
     }
 }
 
+/// The chat with oneself, Saved Messages, once it is known.
+static SAVED: AtomicI64 = AtomicI64::new(0);
+
+pub fn set_saved(chat: i64) {
+    SAVED.store(chat, Ordering::Relaxed);
+}
+
+pub fn saved() -> i64 {
+    SAVED.load(Ordering::Relaxed)
+}
+
+/// Of the same file in several chats the highest is shown: the one in Saved Messages, else the newest.
+fn rank(v: &Video, saved: i64) -> (bool, i64, i64) {
+    (saved != 0 && v.chat == saved, v.date, v.message)
+}
+
+/// Each file once.
+fn once(mut items: Vec<Item>, saved: i64) -> Vec<Item> {
+    items.sort_by_key(|i| Reverse(rank(&i.video, saved)));
+    let mut had = HashSet::new();
+    items.retain(|i| i.video.unique.is_empty() || had.insert(i.video.unique.clone()));
+    items
+}
+
 /// A higher one is a better picture.
 fn quality(i: &Item) -> u8 {
     match i.name.quality.or_else(|| i.video.quality()) {
@@ -56,15 +81,32 @@ fn quality(i: &Item) -> u8 {
 }
 
 pub fn gather(names: &mut Names, videos: &[Arc<Video>]) -> Shelf {
+    gather_for(names, videos, saved())
+}
+
+fn gather_for(names: &mut Names, videos: &[Arc<Video>], saved: i64) -> Shelf {
+    // The same file may have words beside it in one chat and none in another: all go by the one
+    // that says what it is.
+    let mut first: HashMap<&str, &Arc<Video>> = HashMap::new();
+    for v in videos.iter().filter(|v| !v.unique.is_empty()) {
+        let had = first.entry(&v.unique).or_insert(v);
+        if (names.of(v).known, rank(v, saved)) > (names.of(had).known, rank(had, saved)) {
+            *had = v;
+        }
+    }
     let mut at: HashMap<String, usize> = HashMap::new();
     let mut titles: Vec<Title> = vec![];
     let mut clips = vec![];
     for v in videos {
-        let name = names.of(v);
+        let shown = first.get(v.unique.as_str()).copied().unwrap_or(v);
+        let name = names.of(shown);
         if !name.known {
-            clips.push(v.clone());
+            if v.key() == shown.key() {
+                clips.push(v.clone());
+            }
             continue;
         }
+        names.0.insert((v.chat, v.message), name.clone());
         let key = name.key();
         let item = Item { video: v.clone(), name: name.clone() };
         match at.get(&key) {
@@ -104,9 +146,14 @@ impl Title {
         &self.items[0]
     }
 
-    /// The copies of a single video, the best first; of a show, all its files.
+    /// The copies of a single video, the best first; of a show, all its files. A file that is in
+    /// several chats is there once.
     pub fn copies(&self) -> Vec<Item> {
-        let mut all = self.items.clone();
+        self.copies_for(saved())
+    }
+
+    fn copies_for(&self, saved: i64) -> Vec<Item> {
+        let mut all = once(self.items.clone(), saved);
         all.sort_by_key(|i| (i.name.part, Reverse(quality(i)), Reverse(i.video.size)));
         all
     }
@@ -132,7 +179,8 @@ impl Title {
         let last = self.watched(d);
         if let Some((i, w)) = &last {
             if !w.finished && w.position > 0.0 {
-                return ((*i).clone(), (w.position / w.duration.max(1.0)) as f32);
+                let shown = self.copies().into_iter().find(|c| c.video.same(&i.video)).unwrap_or_else(|| (*i).clone());
+                return (shown, (w.position / w.duration.max(1.0)) as f32);
             }
         }
         if !self.show() {
@@ -155,13 +203,21 @@ impl Title {
             all.dedup_by_key(|i| i.name.part);
             return all.into_iter().map(|i| i.video).collect();
         }
-        let near = |i: &&Item| (i.video.key() != like.video.key(), quality(i).abs_diff(quality(like)), i.video.chat != like.video.chat);
+        let near = |i: &&Item| (!i.video.same(&like.video), quality(i).abs_diff(quality(like)), i.video.chat != like.video.chat);
         self.episodes().values().filter_map(|c| c.iter().min_by_key(near)).map(|i| i.video.clone()).collect()
     }
 
     pub fn finished(&self, d: &Data) -> bool {
         let seen = |i: &Item| d.watch.get(&i.video.key()).is_some_and(|w| w.finished);
-        if self.show() { self.episodes().values().all(|c| c.iter().any(seen)) } else { self.items.iter().any(seen) }
+        if !self.show() {
+            return self.items.iter().any(seen);
+        }
+        // Of every message, also those not shown: it may have been watched from one of them.
+        let mut all: HashMap<_, bool> = HashMap::new();
+        for i in &self.items {
+            *all.entry((i.name.season.unwrap_or(1), i.name.episode.unwrap_or(0))).or_default() |= seen(i);
+        }
+        all.values().all(|seen| *seen)
     }
 }
 
@@ -196,6 +252,65 @@ mod tests {
         let like = show.items.iter().find(|i| i.video.message == 8).unwrap();
         assert_eq!(show.queue(like).iter().map(|v| v.message).collect::<Vec<_>>(), [8, 9, 3]);
         assert!(one.queue(&one.items[0]).is_empty());
+    }
+
+    fn sent(chat: i64, message: i64, unique: &str, name: &str) -> Arc<Video> {
+        Arc::new(Video { chat, unique: unique.into(), ..(*v(message, name)).clone() })
+    }
+
+    #[test]
+    fn the_same_file_in_many_chats_is_shown_once() {
+        const ME: i64 = 77;
+        let name = "Night.Train.2020.1080p.WEBRip.mkv";
+        let all = [
+            sent(1, 9, "a", name),
+            sent(2, 8, "a", name),
+            sent(ME, 3, "a", name),
+            // Another file, and two of which nothing is known to be the same.
+            sent(2, 7, "b", "Night.Train.2020.720p.WEBRip.mkv"),
+            sent(3, 6, "", "Night.Train.2020.480p.WEBRip.mkv"),
+            sent(4, 5, "", "Night.Train.2020.480p.WEBRip.mkv"),
+            sent(1, 4, "c", "IMG_0001.mp4"),
+            sent(2, 2, "c", "IMG_0001.mp4"),
+        ];
+        let shown = |saved| {
+            let s = gather_for(&mut Names::default(), &all, saved);
+            assert_eq!(s.titles.len(), 1);
+            (s.titles[0].copies_for(saved).iter().map(|i| i.video.message).collect::<Vec<_>>(), s.clips.iter().map(|v| v.message).collect::<Vec<_>>())
+        };
+        assert_eq!(shown(ME), (vec![3, 7, 6, 5], vec![4]), "the one in Saved Messages, though it is the oldest");
+        assert_eq!(shown(0), (vec![9, 7, 6, 5], vec![4]), "else the newest");
+    }
+
+    #[test]
+    fn a_file_goes_by_the_chat_that_says_what_it_is() {
+        let all = [sent(1, 9, "a", ""), sent(2, 8, "a", "Night.Train.2020.1080p.WEBRip.mkv")];
+        let s = gather_for(&mut Names::default(), &all, 0);
+        assert_eq!((s.titles.len(), s.clips.len()), (1, 0));
+        assert_eq!(s.titles[0].copies_for(0).iter().map(|i| i.video.message).collect::<Vec<_>>(), [9]);
+    }
+
+    #[test]
+    fn how_far_it_was_watched_goes_with_the_file() {
+        let one = |chat, message| sent(chat, message, "a", "Harbour.S01E01.1080p.WEBRip.mkv");
+        let (old, new, second) = (one(1, 1), one(2, 5), sent(1, 2, "b", "Harbour.S01E02.1080p.WEBRip.mkv"));
+        let mut d = Data::default();
+        d.note_position(&old, 300.0, 1000.0);
+        let s = gather_for(&mut Names::default(), &[new.clone(), second.clone(), old.clone()], 0);
+        let t = &s.titles[0];
+        let (next, part) = t.next(&d);
+        assert_eq!((next.video.message, (part * 10.0).round()), (5, 3.0), "the one shown, from where the other was left");
+        assert_eq!(d.seen(&new).unwrap().position, 300.0);
+        // Watched to its end in the other chat, it is left part way nowhere.
+        d.note_position(&new, 990.0, 1000.0);
+        assert!(d.unfinished().is_empty() && d.watch.len() == 1);
+        assert_eq!(t.next(&d).0.video.message, 2);
+        assert!(!t.finished(&d));
+        d.note_position(&second, 990.0, 1000.0);
+        assert!(t.finished(&d));
+        assert_eq!(t.queue(&t.items.iter().find(|i| i.video.message == 1).unwrap().clone()).iter().map(|v| v.message).collect::<Vec<_>>(), [5, 2]);
+        d.forget(&old);
+        assert!(d.seen(&new).is_none() && d.seen(&second).is_some());
     }
 
     #[test]

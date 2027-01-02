@@ -121,7 +121,7 @@ impl Player {
     pub fn open(core: &Arc<Core>, mpv: &Mpv, video: Video, queue: Vec<Arc<Video>>, heading: (String, String), next: Option<(Arc<Video>, (String, String))>, want: Want) -> Player {
         let (start, resume, length) = {
             let d = core.store.get();
-            d.watch.get(&video.key()).map_or((0.0, (None, None), 0), |w| (if w.finished { 0.0 } else { w.position }, (w.audio, w.subtitle), w.duration as i64))
+            d.seen(&video).map_or((0.0, (None, None), 0), |w| (if w.finished { 0.0 } else { w.position }, (w.audio, w.subtitle), w.duration as i64))
         };
         core.stream_opened(&video);
         let url = stream::url(video.file, if video.seconds > 0 { video.seconds } else { length });
@@ -132,7 +132,7 @@ impl Player {
 
     /// What comes after `v` in a queue.
     pub fn after(queue: &[Arc<Video>], v: &Video) -> Option<Arc<Video>> {
-        let at = queue.iter().position(|q| q.key() == v.key())?;
+        let at = queue.iter().position(|q| q.same(v))?;
         queue.get(at + 1).cloned()
     }
 
@@ -386,7 +386,7 @@ impl Player {
     }
 
     fn neighbour(&self, by: isize) -> Option<Arc<Video>> {
-        let at = self.queue.iter().position(|v| v.key() == self.video.key())?;
+        let at = self.queue.iter().position(|v| v.same(&self.video))?;
         self.queue.get(at.checked_add_signed(by)?).cloned()
     }
 

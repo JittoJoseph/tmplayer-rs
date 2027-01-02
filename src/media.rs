@@ -77,6 +77,11 @@ impl Video {
         format!("{}_{}", self.chat, self.message)
     }
 
+    /// Whether both are the same file, also when it was sent to two chats.
+    pub fn same(&self, other: &Video) -> bool {
+        (self.chat, self.message) == (other.chat, other.message) || !self.unique.is_empty() && self.unique == other.unique
+    }
+
     /// The video in a TDLib `message`, or `None` when there is none.
     pub fn from_message(m: &Value) -> Option<Video> {
         // A message made to vanish after one look is not a video to keep in a list.

@@ -574,7 +574,7 @@ impl Screens {
 
     /// The videos of a feed put together into titles, done again only when there are more of them.
     fn shelf(&mut self, key: &FeedKey, videos: &[Arc<Video>]) -> Arc<Shelf> {
-        let stamp = videos.len() ^ videos.first().map_or(0, |v| v.message as usize) ^ videos.last().map_or(0, |v| (v.message as usize) << 1);
+        let stamp = videos.len() ^ videos.first().map_or(0, |v| v.message as usize) ^ videos.last().map_or(0, |v| (v.message as usize) << 1) ^ crate::shelf::saved() as usize;
         if let Some((s, shelf)) = self.shelves.get(key) {
             if *s == stamp {
                 return shelf.clone();
@@ -1407,7 +1407,7 @@ impl Screens {
     /// How far a video was watched, 0 to 1, whether to its end, and how long it is.
     fn watched(&self, v: &Video) -> (f32, bool, f64) {
         let d = self.core.store.get();
-        let w = d.watch.get(&v.key()).filter(|w| w.duration > 0.0);
+        let w = d.seen(v).filter(|w| w.duration > 0.0);
         let length = if v.seconds > 0 { v.seconds as f64 } else { w.map_or(0.0, |w| w.duration) };
         (w.map_or(0.0, |w| (w.position / w.duration) as f32), w.is_some_and(|w| w.finished), length)
     }
@@ -1417,7 +1417,7 @@ impl Screens {
             if seen {
                 d.note_position(v, 1.0, 1.0);
             } else {
-                d.watch.remove(&v.key());
+                d.forget(v);
             }
         });
         self.home.stale = true;

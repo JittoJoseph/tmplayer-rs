@@ -117,6 +117,7 @@ impl Data {
             return;
         }
         let key = video.key();
+        self.bring_over(video);
         let finished = position >= duration * DONE_AT;
         if position < BEGUN.min(duration * 0.1) && !self.watch.contains_key(&key) {
             return;
@@ -131,6 +132,27 @@ impl Data {
             if let Some(oldest) = self.watch.iter().min_by_key(|(_, w)| w.updated).map(|(k, _)| k.clone()) {
                 self.watch.remove(&oldest);
             }
+        }
+    }
+
+    /// How far a file was watched, in whichever chat it was opened.
+    pub fn seen(&self, video: &Video) -> Option<&Watch> {
+        self.watch.iter().filter(|(k, w)| w.video.same(video) || **k == video.key()).map(|(_, w)| w).max_by_key(|w| w.updated)
+    }
+
+    /// Forgets that a file was watched, in every chat it is in.
+    pub fn forget(&mut self, video: &Video) {
+        let key = video.key();
+        self.watch.retain(|k, w| *k != key && !w.video.same(video));
+    }
+
+    /// Moves what is known of the same file in other chats to this one, so it is there once.
+    fn bring_over(&mut self, video: &Video) {
+        let key = video.key();
+        if self.watch.iter().any(|(k, w)| *k != key && w.video.same(video)) {
+            let last = self.seen(video).cloned();
+            self.forget(video);
+            self.watch.extend(last.map(|w| (key, w)));
         }
     }
 
