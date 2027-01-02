@@ -349,6 +349,7 @@ impl Screens {
                     self.toast = Some((t, false, Instant::now()));
                 }
                 Note::Done(t) => self.toast = Some((t, true, Instant::now())),
+                Note::Gone(gone) => self.gone(&gone),
             }
         }
         if let Ok(f) = self.folder.1.try_recv() {
@@ -608,6 +609,20 @@ impl Screens {
         }
         items.sort_by_key(|i| std::cmp::Reverse((i.video.date, i.video.message)));
         self.known.insert(t.key.clone(), Arc::new(Title { key: t.key.clone(), name: t.name.clone(), items }));
+    }
+
+    /// Forgets messages that were deleted, and titles nothing is left of.
+    fn gone(&mut self, gone: &std::collections::HashSet<(i64, i64)>) {
+        let here = |v: &Video| !gone.contains(&(v.chat, v.message));
+        self.before.retain(|v| here(v));
+        self.known.retain(|_, t| {
+            if !t.items.iter().all(|i| here(&i.video)) {
+                Arc::make_mut(t).items.retain(|i| here(&i.video));
+            }
+            !t.items.is_empty()
+        });
+        self.shelves.clear();
+        self.home.stale = true;
     }
 
     /// The title a single video belongs to, with everything else known of it.

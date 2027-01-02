@@ -21,6 +21,8 @@ use crate::td::{int, Answer, Td};
 const API_ID: &str = env!("TG_API_ID");
 const API_HASH: &str = env!("TG_API_HASH");
 const PAGE: i64 = 100;
+/// The two kinds of message a video comes in.
+const FILTERS: [&str; 2] = ["searchMessagesFilterVideo", "searchMessagesFilterDocument"];
 const WAIT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -48,12 +50,32 @@ pub struct Chat {
     pub order: i64,
     /// The chat does not allow what is in it to be saved.
     pub locked: bool,
+    /// Telegram's search leaves these out, and so do the lists here.
+    pub secret: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum FeedKey {
     Chat(i64, String),
     Everywhere(String),
+}
+
+impl FeedKey {
+    /// Whether Telegram would find this video here: each word begins one in its name or caption.
+    fn wants(&self, v: &Video) -> bool {
+        let query = match self {
+            FeedKey::Chat(chat, _) if *chat != v.chat => return false,
+            FeedKey::Chat(_, q) | FeedKey::Everywhere(q) => q.to_lowercase(),
+        };
+        let words = |s: &str| s.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect::<Vec<_>>();
+        let asked = words(&query);
+        if asked.is_empty() {
+            // Of a query of signs alone it is not known what Telegram makes.
+            return query.trim().is_empty();
+        }
+        let has = words(&format!("{} {} {}", v.title, v.file_name, v.caption).to_lowercase());
+        asked.iter().all(|a| has.iter().any(|h| h.starts_with(a.as_str())))
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -83,7 +105,7 @@ impl Feed {
         Feed {
             items: vec![],
             seen: HashSet::new(),
-            cursors: vec![cursor("searchMessagesFilterVideo"), cursor("searchMessagesFilterDocument")],
+            cursors: FILTERS.map(cursor).to_vec(),
             waiting: 0,
             shown: 0,
             error: None,
@@ -105,7 +127,6 @@ impl Feed {
 
     fn take(&mut self, at: usize, everywhere: bool, answer: Answer) {
         self.waiting -= 1;
-        let rank = |v: &Video| if everywhere { v.date } else { v.message };
         let c = &mut self.cursors[at];
         match answer {
             Err(e) => {
@@ -133,6 +154,32 @@ impl Feed {
                 }
             }
         }
+        self.settle(everywhere);
+    }
+
+    /// A video that came in since the list was asked for. Returns whether it is new here.
+    fn add(&mut self, v: &Video, everywhere: bool) -> bool {
+        let new = self.seen.insert((v.chat, v.message));
+        if new {
+            self.items.push(Arc::new(v.clone()));
+            self.settle(everywhere);
+        }
+        new
+    }
+
+    /// Takes out what was deleted. It stays in `seen`, as a page on its way may still have it.
+    fn remove(&mut self, gone: &HashSet<(i64, i64)>, everywhere: bool) -> bool {
+        let before = self.items.len();
+        self.items.retain(|v| !gone.contains(&(v.chat, v.message)));
+        let less = self.items.len() < before;
+        if less {
+            self.settle(everywhere);
+        }
+        less
+    }
+
+    fn settle(&mut self, everywhere: bool) {
+        let rank = |v: &Video| if everywhere { v.date } else { v.message };
         self.items.sort_by_key(|v| Reverse((rank(v), v.message)));
         let frontier = self.cursors.iter().filter(|c| !c.done).map(|c| c.frontier).max().unwrap_or(i64::MIN);
         self.shown = self.items.partition_point(|v| rank(v) >= frontier);
@@ -152,6 +199,8 @@ pub struct Model {
     /// Videos from the history, asked for again in this run. `None` is one on its way or gone.
     fresh: HashMap<String, Option<Arc<Video>>>,
     pub online: bool,
+    /// When the newest videos were last asked for again, in seconds since 1970.
+    caught_up: u64,
     pub me: String,
 }
 
@@ -173,6 +222,40 @@ impl Model {
         self.feeds.get(key)
     }
 
+    /// Puts the video of a message that just came in on every list it belongs to.
+    fn arrived(&mut self, m: &Value) -> bool {
+        // One still being sent gets another number once it is.
+        if !m["sending_state"].is_null() || !m["scheduling_state"].is_null() {
+            return false;
+        }
+        let Some(v) = Video::from_message(m) else { return false };
+        if self.chats.get(&v.chat).is_none_or(|c| c.secret) {
+            return false;
+        }
+        let mut new = false;
+        for (key, feed) in &mut self.feeds {
+            if key.wants(&v) {
+                new |= feed.add(&v, matches!(key, FeedKey::Everywhere(_)));
+            }
+        }
+        new
+    }
+
+    /// What an `updateDeleteMessages` took out of the lists.
+    fn deleted(&mut self, v: &Value) -> HashSet<(i64, i64)> {
+        // Otherwise TDLib only forgets them, and they are still in the chat.
+        if v["is_permanent"] != true || v["from_cache"] == true {
+            return HashSet::new();
+        }
+        let chat = int(&v["chat_id"]);
+        let gone: HashSet<_> = v["message_ids"].as_array().into_iter().flatten().map(|m| (chat, int(m))).collect();
+        let mut any = false;
+        for (key, feed) in &mut self.feeds {
+            any |= feed.remove(&gone, matches!(key, FeedKey::Everywhere(_)));
+        }
+        if any { gone } else { HashSet::new() }
+    }
+
     fn set_position(&mut self, chat: i64, p: &Value) {
         if p["list"]["@type"] != "chatListMain" {
             return;
@@ -190,6 +273,8 @@ pub enum Note {
     Play(Box<Video>),
     Problem(String),
     Done(String),
+    /// Messages that were deleted, by chat and number.
+    Gone(HashSet<(i64, i64)>),
 }
 
 pub struct Places {
@@ -399,7 +484,7 @@ impl Core {
                 let c = &v["chat"];
                 let id = int(&c["id"]);
                 let mut m = self.model();
-                m.chats.insert(id, Chat { id, title: c["title"].as_str().unwrap_or("").into(), photo: photo(&c["photo"]), order: 0, locked: c["has_protected_content"] == true });
+                m.chats.insert(id, Chat { id, title: c["title"].as_str().unwrap_or("").into(), photo: photo(&c["photo"]), order: 0, locked: c["has_protected_content"] == true, secret: c["type"]["@type"] == "chatTypeSecret" });
                 for p in c["positions"].as_array().into_iter().flatten() {
                     m.set_position(id, p);
                 }
@@ -409,6 +494,16 @@ impl Core {
                 let mut m = self.model();
                 for p in v["positions"].as_array().into_iter().flatten() {
                     m.set_position(int(&v["chat_id"]), p);
+                }
+                // After a long time away this is all TDLib tells of a busy channel.
+                m.arrived(&v["last_message"]);
+            }
+            "updateNewMessage" => wake = self.model().arrived(&v["message"]),
+            "updateDeleteMessages" => {
+                wake = false;
+                let gone = self.model().deleted(&v);
+                if !gone.is_empty() {
+                    self.note(Note::Gone(gone));
                 }
             }
             "updateChatTitle" => {
@@ -426,7 +521,12 @@ impl Core {
                     c.photo = photo(&v["photo"]);
                 }
             }
-            "updateConnectionState" => self.model().online = v["state"]["@type"] == "connectionStateReady",
+            "updateConnectionState" => {
+                let on = v["state"]["@type"] == "connectionStateReady";
+                if !std::mem::replace(&mut self.model().online, on) && on {
+                    self.catch_up(td);
+                }
+            }
             _ => wake = false,
         }
         if wake {
@@ -599,6 +699,30 @@ impl Core {
                     core.more(&key);
                 }
                 (core.wake)();
+            });
+        }
+    }
+
+    /// Asks for the newest videos again after the connection was gone, as when the computer slept:
+    /// TDLib does not tell of every message it missed.
+    fn catch_up(self: &Arc<Core>, td: &Arc<Td>) {
+        {
+            let mut m = self.model();
+            if !m.feeds.contains_key(&FeedKey::Everywhere(String::new())) || now().saturating_sub(m.caught_up) < 60 {
+                return;
+            }
+            m.caught_up = now();
+        }
+        for filter in FILTERS {
+            let core = self.clone();
+            td.then(json!({"@type": "searchMessages", "query": "", "offset": "", "limit": PAGE, "filter": {"@type": filter}}), move |a| {
+                let Ok(a) = a else { return };
+                let mut m = core.model();
+                let new = a["messages"].as_array().into_iter().flatten().filter(|v| m.arrived(v)).count();
+                drop(m);
+                if new > 0 {
+                    (core.wake)();
+                }
             });
         }
     }
@@ -1018,6 +1142,81 @@ mod tests {
         f.take(1, false, page(&[], 0));
         assert!(f.done());
         assert_eq!(ids(&f), [90, 85, 80, 70, 60, 20, 10]);
+    }
+
+    fn message(chat: i64, id: i64, name: &str) -> Value {
+        json!({"id": id, "chat_id": chat, "date": id, "content": {"@type": "messageDocument", "document": {"file_name": name, "document": {"id": 1}}}})
+    }
+
+    /// A model with two chats, a secret one, and a full list for each of these.
+    fn listing(keys: &[FeedKey]) -> Model {
+        let mut m = Model::default();
+        for (id, secret) in [(1, false), (2, false), (3, true)] {
+            m.chats.insert(id, Chat { id, secret, ..Default::default() });
+        }
+        for k in keys {
+            let mut f = Feed::new();
+            f.waiting = 2;
+            f.take(0, true, page(&[50, 40], 0));
+            f.take(1, true, page(&[], 0));
+            m.feeds.insert(k.clone(), f);
+        }
+        m
+    }
+
+    #[test]
+    fn a_new_video_is_put_on_the_lists_it_belongs_to() {
+        let all = [FeedKey::Everywhere(String::new()), FeedKey::Everywhere("Some Harbour".into()), FeedKey::Everywhere("lantern".into()), FeedKey::Chat(2, String::new()), FeedKey::Chat(1, String::new())];
+        let mut m = listing(&all);
+        let new = message(2, 60, "Some.Harbour.S01E05.1080p.mkv");
+        assert!(m.arrived(&new));
+        assert!(!m.arrived(&new), "told twice, listed once");
+        let first: Vec<i64> = all.iter().map(|k| ids(&m.feeds[k])[0]).collect();
+        assert_eq!(first, [60, 60, 50, 60, 50]);
+        // An older one goes where it belongs.
+        assert!(m.arrived(&message(2, 45, "Other.mkv")));
+        assert_eq!(ids(&m.feeds[&all[0]]), [60, 50, 45, 40]);
+    }
+
+    #[test]
+    fn a_video_that_comes_before_the_first_page_waits_for_it() {
+        let mut m = listing(&[]);
+        let key = FeedKey::Everywhere(String::new());
+        let mut f = Feed::new();
+        f.waiting = 2;
+        m.feeds.insert(key.clone(), f);
+        assert!(m.arrived(&message(1, 60, "New.mkv")));
+        let f = m.feeds.get_mut(&key).unwrap();
+        assert_eq!(ids(f), [] as [i64; 0]);
+        f.take(0, true, page(&[60, 50], 0));
+        f.take(1, true, page(&[], 0));
+        assert_eq!(ids(f), [60, 50]);
+    }
+
+    #[test]
+    fn what_is_no_new_video_changes_no_list() {
+        let key = FeedKey::Everywhere(String::new());
+        let mut m = listing(std::slice::from_ref(&key));
+        let mut sending = message(1, 70, "Mine.mkv");
+        sending["sending_state"] = json!({"@type": "messageSendingStatePending"});
+        for v in [Value::Null, json!([]), json!({"id": "x", "content": 5}), json!({"content": {"@type": "messageText"}}), message(3, 70, "Secret.mkv"), message(9, 70, "Unknown.mkv"), message(1, 70, "notes.txt"), sending] {
+            assert!(!m.arrived(&v), "{v}");
+        }
+        assert_eq!(ids(&m.feeds[&key]), [50, 40]);
+    }
+
+    #[test]
+    fn a_deleted_video_leaves_the_lists() {
+        let key = FeedKey::Everywhere(String::new());
+        let mut m = listing(std::slice::from_ref(&key));
+        let told = |permanent: bool, cache: bool, chat: i64| json!({"chat_id": chat, "message_ids": [50, 7, "x", null], "is_permanent": permanent, "from_cache": cache});
+        for v in [told(false, false, 1), told(true, true, 1), told(true, false, 2), Value::Null, json!({"is_permanent": true, "message_ids": 5})] {
+            assert!(m.deleted(&v).is_empty(), "{v}");
+        }
+        assert_eq!(ids(&m.feeds[&key]), [50, 40]);
+        assert!(m.deleted(&told(true, false, 1)).contains(&(1, 50)));
+        assert_eq!(ids(&m.feeds[&key]), [40]);
+        assert!(!m.arrived(&message(1, 50, "Gone.mkv")), "and does not come back");
     }
 
     #[test]
