@@ -10,6 +10,7 @@ pub mod player;
 mod settings;
 pub mod theme;
 mod title;
+mod wheel;
 
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;

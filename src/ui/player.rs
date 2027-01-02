@@ -73,6 +73,7 @@ pub struct Player {
     begun: bool,
     resume: (Option<i64>, Option<i64>),
     moved: Instant,
+    wheel: super::wheel::Wheel,
     menu: Option<(Menu, Rect)>,
     scrub: Option<f64>,
     /// Where on the seek bar the pointer was last.
@@ -189,6 +190,7 @@ impl Player {
             was: None,
             sign: None,
             hush: now,
+            wheel: Default::default(),
             offer: (0.0, "", 0.0),
             osd: (start > 0.0).then(|| (format!("Resumed at {}", clock(start)), now)),
             saved: now,
@@ -622,9 +624,10 @@ impl Player {
                 mpv.command(&["cycle", "pause"]);
             }
         }
-        let wheel = ui.input(|i| i.smooth_scroll_delta().y);
-        if wheel.abs() > 1.0 && self.menu.is_none() {
-            self.volume(core, mpv, s.volume + if wheel > 0.0 { 2.0 } else { -2.0 });
+        if self.menu.is_none() {
+            if let Some(to) = ui.input(|i| self.wheel.turn(&i.events, s.volume, now)) {
+                self.volume(core, mpv, to);
+            }
         }
 
         let p = ui.painter().clone();
