@@ -246,9 +246,9 @@ impl Screens {
         }
         let saved = core.store.get().downloads.len();
         let count = match saved {
-            0 => "None yet. Right-click a title to save it on this PC.".to_string(),
-            1 => "1 video on this PC".to_string(),
-            n => format!("{n} videos on this PC"),
+            0 => "None yet. Right-click a title to save it on this computer.".to_string(),
+            1 => "1 video on this computer".to_string(),
+            n => format!("{n} videos on this computer"),
         };
         if rows.button(ui, "Saved videos", &count, "Open") {
             self.go(Page::Downloads);
@@ -274,7 +274,7 @@ impl Screens {
             self.go(Page::Chats);
         }
         let state = if online { "Connected" } else { "Connecting to Telegram" };
-        let shared = if core.places.shared { ". Shared with the other TMPlayer on this PC, which would be signed out too." } else { "" };
+        let shared = if core.places.shared { ". Shared with the other TMPlayer on this computer, which would be signed out too." } else { "" };
         let r = rows.row(ui, if me.is_empty() { "Account" } else { &me }, &format!("{state}{shared}"), if self.sure { 230.0 } else { 120.0 });
         if !self.sure {
             self.sure = parts::plain(ui, r.right(), r.center().y, "Sign out", theme::TEXT).clicked();
@@ -293,7 +293,7 @@ impl Screens {
     fn about(&mut self, ui: &mut Ui, rows: &mut Rows) {
         let state = self.updates.state();
         let (text, button) = match &state {
-            State::Off(why) => (format!("Updates: {}", why.to_lowercase()), ""),
+            State::Off(why) => (why.to_string(), ""),
             State::Checking => ("Looking for an update".into(), ""),
             State::Latest => ("This is the latest version.".into(), "Check again"),
             State::Coming(v, part) => (format!("Downloading {v}, {:.0}%", part * 100.0), ""),

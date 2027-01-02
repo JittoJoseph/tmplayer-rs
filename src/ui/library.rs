@@ -256,7 +256,7 @@ impl Screens {
         let mut list = core.store.get().downloads.clone();
         list.sort_by_key(|d| std::cmp::Reverse(d.added));
         if list.is_empty() {
-            return self.blank(ui, f, icon::DOWNLOAD, "Nothing saved yet", "Right-click a title, or press More while it plays, to save it on this PC.");
+            return self.blank(ui, f, icon::DOWNLOAD, "Nothing saved yet", "Right-click a title, or press More while it plays, to save it on this computer.");
         }
         for d in &list {
             let wide = f.inner().min(920.0);
@@ -316,7 +316,7 @@ impl Screens {
             }
             if let Some(path) = here {
                 if disc(ui, pos2(r.right() - 86.0, y), 40.0, icon::FOLDER, "Show in folder", false, false).clicked() {
-                    reveal(path, true);
+                    crate::os::reveal(path, true);
                 }
             } else if d.error.is_some() && disc(ui, pos2(r.right() - 86.0, y), 40.0, icon::REFRESH, "Try again", false, false).clicked() {
                 core.download(&v);
@@ -328,7 +328,7 @@ impl Screens {
         f.y += 16.0;
         let r = parts::pill(ui, f.at(f.gutter), icon::FOLDER, "Open the folder", false, keys);
         if r.on_hover_text(folder.to_string_lossy()).clicked() {
-            reveal(&folder, false);
+            crate::os::reveal(&folder, false);
         }
         f.y += 60.0;
     }

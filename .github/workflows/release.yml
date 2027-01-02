@@ -1,5 +1,5 @@
-# A tag vX.Y.Z builds that version, tests it, signs its list of files and publishes it. Apps that
-# are installed find it by themselves. scripts/release.ps1 makes the tag.
+# A tag vX.Y.Z builds that version for both systems, tests it, signs the lists installed apps update
+# themselves by, and publishes it. scripts/release.ps1 makes the tag.
 name: Release
 
 on:
@@ -12,9 +12,29 @@ permissions:
 concurrency: release
 
 jobs:
-  windows:
-    runs-on: windows-latest
-    timeout-minutes: 60
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The tag and the version agree
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "The tag is $GITHUB_REF_NAME and Cargo.toml says $version" >&2; exit 1; }
+
+  build:
+    needs: version
+    uses: ./.github/workflows/build.yml
+    with:
+      release: true
+    secrets: inherit
+
+  # The one job with the signing key, and the one that may write.
+  publish:
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 30
     permissions:
       contents: write
       # For the statement that these files came out of this workflow.
@@ -28,60 +48,61 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-
-      - name: The tag and the version agree
-        run: |
-          $version = [regex]::Match((Get-Content Cargo.toml -Raw), '(?m)^version = "(.+?)"').Groups[1].Value
-          if ("v$version" -ne $env:GITHUB_REF_NAME) { throw "The tag is $env:GITHUB_REF_NAME and Cargo.toml says $version" }
-          "VERSION=$version" >> $env:GITHUB_ENV
-
-      - name: Tools
-        run: |
-          rustup update stable --no-self-update
-          rustup default stable
-          ./scripts/fetch-natives.ps1
-
-      - name: Test
-        run: cargo test --release --locked
-
-      # The key pair becomes part of the program, as in every Telegram app.
-      - name: Build
-        env:
-          TG_API_ID: ${{ secrets.TG_API_ID }}
-          TG_API_HASH: ${{ secrets.TG_API_HASH }}
-        run: |
-          if (-not $env:TG_API_ID -or -not $env:TG_API_HASH) { throw 'The secrets TG_API_ID and TG_API_HASH are not set: nobody could sign in' }
-          ./scripts/package.ps1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: '{windows,macos}'
+          merge-multiple: true
+          path: dist/release
 
       - name: Sign
         env:
           UPDATE_KEY: ${{ secrets.UPDATE_KEY }}
         run: |
           if (-not $env:UPDATE_KEY) { throw 'The secret UPDATE_KEY is not set: no installed app would take this version' }
-          ./scripts/package.ps1 -Release
+          ./scripts/sign.ps1
 
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
-            dist/release/TMPlayer.exe
+            dist/release/*.exe
+            dist/release/*.dmg
             dist/release/*.zip
 
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          $version = $env:GITHUB_REF_NAME.Substring(1)
           $before = git describe --tags --abbrev=0 "$env:GITHUB_REF_NAME^" 2>$null
           $changes = if ($before) { git log --reverse --no-merges --format='- %s' "$before..$env:GITHUB_REF_NAME" } else { '- The first release' }
           @"
-          For Windows 10 and 11, 64-bit. Download **TMPlayer-$env:VERSION-windows-x64.zip**, unpack it to a folder of your own and open TMPlayer.exe. Windows may ask once, since the program has no paid certificate. From then on it updates itself.
+          | Your computer | Download |
+          |---|---|
+          | Windows 10 or 11, 64-bit | **TMPlayer-$version-windows-x64-setup.exe** |
+          | Mac with Apple silicon, macOS 26 or later | **TMPlayer-$version-macos-arm64.dmg** |
 
-          TMPlayer.exe and update.json are for apps that are installed already.
+          **Windows:** open the setup file. Windows may say it does not know it, since the program has no paid certificate: choose More info, then Run anyway.
+
+          **Mac:** open the disk image and drag TMPlayer to Applications. The first time, macOS says it cannot check the app: open System Settings, Privacy & Security, and choose Open Anyway.
+
+          From then on TMPlayer updates itself. The other files are what it uses for that.
 
           ### Changes
           $($changes -join "`n")
 
-          Free software under the GPL 3. The source is at this tag; libmpv, FFmpeg and TDLib come from the places named in scripts/fetch-natives.ps1.
+          Free software under the GPL 3. The source is at this tag; libmpv, FFmpeg and TDLib come from the places named in scripts/fetch-natives.ps1 and fetch-natives.sh.
           "@ | Set-Content notes.md
-          $files = (Get-ChildItem dist/release -File).FullName
-          gh release create $env:GITHUB_REF_NAME $files --verify-tag --title "TMPlayer $env:VERSION" --notes-file notes.md
+          # People look at the names, the apps that are installed at the files: those names never change.
+          $out = 'dist/release'
+          $files = @(
+            "$out/TMPlayer-$version-windows-x64-setup.exe#Windows: TMPlayer-$version-windows-x64-setup.exe"
+            "$out/TMPlayer-$version-macos-arm64.dmg#Mac: TMPlayer-$version-macos-arm64.dmg"
+            "$out/TMPlayer-$version-windows-x64.zip#Windows without setup, and for updates (zip)"
+            "$out/TMPlayer-$version-macos-arm64.zip#For updates on a Mac (zip)"
+            "$out/TMPlayer.exe#For updates on Windows (exe)"
+            "$out/update.json#For updates on Windows (list)"
+            "$out/update-macos-arm64.json#For updates on a Mac (list)"
+          )
+          foreach ($f in $files) { if (-not (Test-Path ($f -split '#')[0])) { throw "$f is missing" } }
+          gh release create $env:GITHUB_REF_NAME $files --verify-tag --title "TMPlayer $version" --notes-file notes.md
           if ($LASTEXITCODE) { throw 'the release could not be published' }

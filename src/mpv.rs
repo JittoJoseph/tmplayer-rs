@@ -8,9 +8,10 @@ use std::path::Path;
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
-use libloading::os::windows::{Library, LOAD_WITH_ALTERED_SEARCH_PATH};
 use parking_lot::Mutex;
 use serde::Deserialize;
+
+use crate::os::{self, Library};
 
 pub type Handle = *mut c_void;
 
@@ -79,7 +80,7 @@ pub type StreamOpen = unsafe extern "C" fn(*mut c_void, *mut c_char, *mut Stream
 
 macro_rules! api {
     ($($field:ident = $name:literal : fn($($arg:ty),*) $(-> $ret:ty)?;)*) => {
-        pub struct Api { _lib: Library, $(pub $field: unsafe extern "C" fn($($arg),*) $(-> $ret)?,)* }
+        pub struct Api { _lib: Library, $(#[allow(dead_code)] pub $field: unsafe extern "C" fn($($arg),*) $(-> $ret)?,)* }
         impl Api {
             pub unsafe fn load(lib: Library) -> Result<Api, libloading::Error> {
                 unsafe { Ok(Api { $($field: *lib.get($name)?,)* _lib: lib }) }
@@ -108,6 +109,7 @@ api! {
     render_update = b"mpv_render_context_update\0": fn(Handle) -> u64;
     render = b"mpv_render_context_render\0": fn(Handle, *const RenderParam) -> c_int;
     render_free = b"mpv_render_context_free\0": fn(Handle);
+    render_report_swap = b"mpv_render_context_report_swap\0": fn(Handle);
     stream_add = b"mpv_stream_cb_add_ro\0": fn(Handle, *const c_char, *mut c_void, StreamOpen) -> c_int;
 }
 
@@ -163,9 +165,9 @@ pub struct State {
     pub stats: std::collections::BTreeMap<String, String>,
 }
 
-struct Inner {
-    api: Api,
-    handle: Handle,
+pub struct Inner {
+    pub api: Api,
+    pub handle: Handle,
 }
 unsafe impl Send for Inner {}
 unsafe impl Sync for Inner {}
@@ -186,12 +188,6 @@ pub struct Mpv {
 
 pub fn c(s: &str) -> CString {
     CString::new(s.replace('\0', "")).expect("no zero bytes")
-}
-
-/// Opens a DLL by full path, looking for what it needs beside it and not in the PATH.
-pub fn load_library(path: &Path) -> Result<Library, String> {
-    unsafe { Library::load_with_flags(path, LOAD_WITH_ALTERED_SEARCH_PATH) }
-        .map_err(|e| format!("{} could not be loaded: {e}", path.display()))
 }
 
 /// What is watched, and how mpv hands it over.
@@ -223,7 +219,7 @@ impl Mpv {
         options: &[(&str, String)],
         wake: impl Fn(bool) + Send + 'static,
     ) -> Result<Mpv, String> {
-        let lib = load_library(&natives.join("libmpv-2.dll"))?;
+        let lib = os::load_library(&natives.join(os::MPV))?;
         let api = unsafe { Api::load(lib) }.map_err(|e| format!("libmpv is not the version this app needs: {e}"))?;
         let handle = unsafe { (api.create)() };
         if handle.is_null() {
@@ -261,6 +257,12 @@ impl Mpv {
                 .map_err(|e| e.to_string())?
         };
         Ok(Mpv { inner, state, events: Some(events), stop, natives: natives.into() })
+    }
+
+    /// For a part that draws with mpv. It has to be gone before this is.
+    #[cfg(target_os = "macos")]
+    pub fn inner(&self) -> Arc<Inner> {
+        self.inner.clone()
     }
 
     /// The folder libmpv is in.

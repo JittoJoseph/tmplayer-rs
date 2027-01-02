@@ -15,6 +15,7 @@ use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 use egui::{Color32, ColorImage, Context, TextureHandle, TextureOptions};
 
 use crate::mpv::{self, c, Api, EventProperty, Handle, RenderParam};
+use crate::os;
 use crate::stream::{self, Hub};
 
 /// The most a picture measures, in pixels. A row is a whole number of 64 bytes, as mpv wants it.
@@ -338,7 +339,7 @@ unsafe extern "C" fn on_draw(user: *mut c_void) {
 
 impl Small {
     fn start(natives: &Path, hub: &Arc<Hub>, address: &str, time: f64, say: &Sender<Say>) -> Result<Small, String> {
-        let api = unsafe { Api::load(mpv::load_library(&natives.join("libmpv-2.dll"))?) }.map_err(|e| e.to_string())?;
+        let api = unsafe { Api::load(os::load_library(&natives.join(os::MPV))?) }.map_err(|e| e.to_string())?;
         let handle = unsafe { (api.create)() };
         if handle.is_null() {
             return Err("libmpv could not start".into());

@@ -7,6 +7,7 @@ use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::window::{Fullscreen, Window};
 
 use crate::mpv::Mpv;
+use crate::os::cpu_seconds;
 
 const COUNTERS: &[&str] =
     &["frame-drop-count", "decoder-frame-drop-count", "mistimed-frame-count", "vo-delayed-frame-count"];
@@ -43,15 +44,6 @@ fn say(line: String) {
 }
 
 const JUMPS: &[f64] = &[0.6, 0.85, 0.3];
-
-fn cpu_seconds() -> f64 {
-    use windows::Win32::Foundation::FILETIME;
-    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
-    let (mut a, mut b, mut k, mut u) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
-    let s = |f: FILETIME| (((f.dwHighDateTime as u64) << 32) | f.dwLowDateTime as u64) as f64 / 1e7;
-    unsafe { GetProcessTimes(GetCurrentProcess(), &mut a, &mut b, &mut k, &mut u).ok() };
-    s(k) + s(u)
-}
 
 impl Bench {
     pub fn new(file: String, seconds: f64, overlay: bool, step: usize) -> Bench {

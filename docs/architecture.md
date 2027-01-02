@@ -20,12 +20,25 @@ window (no surface of its own)
   Until its next frame is that large, the layer is stretched to fit, so the edge never shows.
 - mpv is told the refresh rate of the screen the window is on.
 
+### On a Mac
+
+The same two layers, as Core Animation has them: `gfx_mac.rs` paints the UI with Metal, and
+`video_mac.rs` shows the video. The libmpv there is for Mac has no surface of its own to hand over,
+so a thread of ours lets it draw with OpenGL into an IOSurface, graphics memory that the compositor
+shows as it is. VideoToolbox decodes into the same kind of memory, so still nothing is copied. HDR
+is toned down to what an ordinary screen shows.
+
+What else differs between the systems is in `os/`, and nowhere else: folders, the window's frame,
+power, fonts. `update/` has how each of them is replaced.
+
 ## The parts
 
 | File | What it is |
 |---|---|
 | `app.rs` | The window and its event loop. The only place where the parts meet. |
 | `gfx.rs` | Direct3D 11, the two layers, and the painter for the UI's triangles. |
+| `gfx_mac.rs`, `video_mac.rs` | The same for macOS, with Metal and Core Animation. |
+| `os/` | What only one system has. Both files have the same functions. |
 | `mpv.rs` | libmpv, loaded at run time. Properties are observed into a `State`; nothing is asked for. |
 | `stream.rs` | The `tg://` protocol: mpv reads a file TDLib is still downloading. |
 | `peek.rs` | The small pictures over the seek bar, made by a second libmpv. |
@@ -45,6 +58,7 @@ window (no surface of its own)
 | `ui/home.rs`, `title.rs`, `library.rs`, `settings.rs`, `player.rs` | One page each, or a few alike, in [egui](https://github.com/emilk/egui). |
 | `ui/parts.rs`, `theme.rs` | The pieces they are made of: colours, type, buttons, cards, fades. |
 | `update.rs` | New versions: looked for, fetched, checked, put in place, and taken back. |
+| `update/files.rs`, `update/bundle.rs` | The same, for a folder on Windows and for `TMPlayer.app`. |
 | `bench.rs` | `--bench`: plays through both screens, in a window and fullscreen, and counts. |
 
 ## Threads
@@ -133,3 +147,18 @@ can be open; the second says so. History of the other app is read once and never
   seek bar, and what to switch off to make one fast
 - [Nami](https://github.com/subdiox/nami), [Mio](https://github.com/AobaRino/Mio) and
   [coaxn](https://github.com/jonocairns/coaxn): players with mpv under a separate UI
+
+## What people download
+
+| | Windows | Mac |
+|---|---|---|
+| To install | A setup file, by Inno Setup | A disk image, by dmgbuild |
+| Goes to | `%LOCALAPPDATA%\Programs\TMPlayer` | Applications |
+| Updates by | `update.json`: the files that differ | `update-macos-arm64.json`: the whole app |
+
+Setup installs for one user, without an administrator, because the app replaces its own files when it
+updates itself. The app then tells Windows' list of apps its new version. A Mac app is one signed
+thing, so it is fetched and swapped whole. Installed apps ask for these files by name: never rename them.
+
+Neither is signed with a paid certificate. The lists of files are signed with the project's own key,
+and the app takes an update from nobody else.

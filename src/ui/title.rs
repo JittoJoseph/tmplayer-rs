@@ -73,7 +73,7 @@ impl Screens {
                     self.mark(&v, !seen);
                 }
             }
-            if !t.show() && !next.video.locked && parts::action(ui, icon::DOWNLOAD, "Save on this PC", "") {
+            if !t.show() && !next.video.locked && parts::action(ui, icon::DOWNLOAD, "Save on this computer", "") {
                 self.save(&next.video);
             }
         });

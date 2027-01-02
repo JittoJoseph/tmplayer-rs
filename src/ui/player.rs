@@ -421,7 +421,8 @@ impl Player {
             i.events
                 .iter()
                 .filter_map(|e| match e {
-                    egui::Event::Key { key, pressed: true, modifiers, .. } => Some((*key, *modifiers)),
+                    // With Cmd they are the system's.
+                    egui::Event::Key { key, pressed: true, modifiers, .. } if !modifiers.mac_cmd => Some((*key, *modifiers)),
                     _ => None,
                 })
                 .collect()
@@ -953,10 +954,10 @@ impl Player {
                                     look(ui, &self.devices, || Ok(cast::find()));
                                 }
                             }
-                            if !self.video.locked && action(ui, icon::DOWNLOAD, "Save on this PC", "") {
+                            if !self.video.locked && action(ui, icon::DOWNLOAD, "Save on this computer", "") {
                                 close = true;
                                 if core.download(&self.video) {
-                                    self.say("Saving to this PC");
+                                    self.say("Saving to this computer");
                                 }
                             }
                         }
@@ -976,7 +977,7 @@ impl Player {
                                 });
                             }
                             Search::Found(_) | Search::Failed(_) => {
-                                soft(ui, "No television answered. It must be on, and on the same network as this PC.");
+                                soft(ui, "No television answered. It must be on, and on the same network as this computer.");
                                 if action(ui, icon::REFRESH, "Look again", "") {
                                     look(ui, &self.devices, || Ok(cast::find()));
                                 }

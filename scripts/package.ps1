@@ -1,27 +1,25 @@
 # Builds TMPlayer and puts what it needs to run in .\dist\TMPlayer.
 #   -InstallTo <folder>   also copies it there, with a Start menu entry
-#   -Release              also puts what a release is made of in .\dist\release, signed
+#   -Release              also puts what a release is made of in .\dist\release: the setup file, and
+#                         what installed copies update themselves from. sign.ps1 signs that.
 param([string]$InstallTo, [switch]$Release)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 if (-not (Test-Path "$root\natives\libmpv-2.dll")) { & "$PSScriptRoot\fetch-natives.ps1" }
 
-# The build is taken as it is when it is being signed, so what was tested is what goes out.
-if (-not ($Release -and (Test-Path "$root\dist\TMPlayer\TMPlayer.exe") -and $env:CI)) {
-    cargo build --release --locked --manifest-path "$root\Cargo.toml"
-    if ($LASTEXITCODE) { throw 'the build failed' }
-    if (Test-Path "$root\dist\TMPlayer") { Remove-Item -Recurse -Force "$root\dist\TMPlayer" }
-    $fresh = $true
-}
+cargo build --release --locked --manifest-path "$root\Cargo.toml"
+if ($LASTEXITCODE) { throw 'the build failed' }
+if (Test-Path "$root\dist\TMPlayer") { Remove-Item -Recurse -Force "$root\dist\TMPlayer" }
 
 function Copy-App([string]$To) {
     New-Item -ItemType Directory -Force "$To\natives" | Out-Null
     Copy-Item "$root\target\release\tmplayer.exe" "$To\TMPlayer.exe" -Force
     Copy-Item "$root\natives\*.dll" "$To\natives" -Force
-    Copy-Item "$root\LICENSE" $To -Force
+    Copy-Item "$root\LICENSE" "$To\LICENSE.txt" -Force
+    Copy-Item "$root\packaging\third-party.txt" "$To\THIRD-PARTY.txt" -Force
 }
 
-if ($fresh) { Copy-App "$root\dist\TMPlayer" }
+Copy-App "$root\dist\TMPlayer"
 "Packaged in $root\dist\TMPlayer"
 if ($Release) {
     $version = [regex]::Match((Get-Content "$root\Cargo.toml" -Raw), '(?m)^version = "(.+?)"').Groups[1].Value
@@ -31,9 +29,7 @@ if ($Release) {
     $zip = "$out\TMPlayer-$version-windows-x64.zip"
     Compress-Archive "$root\dist\TMPlayer" $zip
     Copy-Item "$root\dist\TMPlayer\TMPlayer.exe" $out
-    Push-Location $root
-    try { cargo run --release --locked --quiet --example sign -- dist\TMPlayer $zip $version "$out\update.json" } finally { Pop-Location }
-    if ($LASTEXITCODE) { throw 'the release could not be signed' }
+    & "$PSScriptRoot\setup.ps1" $version "$root\dist\TMPlayer" $out
 }
 if ($InstallTo) {
     $exe = Join-Path $InstallTo 'TMPlayer.exe'

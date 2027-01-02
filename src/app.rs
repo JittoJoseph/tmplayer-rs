@@ -1,4 +1,4 @@
-//! The window and its event loop: the one place where the video, the UI and Windows meet.
+//! The window and its event loop: the one place where the video, the UI and the system meet.
 
 use std::ffi::c_void;
 use std::path::PathBuf;
@@ -8,17 +8,16 @@ use std::time::{Duration, Instant};
 
 use egui::ViewportId;
 use winit::application::ApplicationHandler;
-use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
+use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize, Size};
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
-use winit::platform::windows::{CornerPreference, IconExtWindows, WindowAttributesExtWindows, WindowExtWindows};
-use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use winit::window::{Fullscreen, Icon, Theme, Window, WindowId};
+use winit::window::{Fullscreen, Theme, Window, WindowId};
 
 use crate::bench::Bench;
 use crate::core::{Core, Places};
 use crate::gfx::Gfx;
 use crate::mpv::Mpv;
+use crate::os;
 use crate::store::Settings;
 use crate::ui::{theme, Move, Screens};
 use crate::update::Updates;
@@ -55,6 +54,7 @@ struct Live {
     awake: bool,
     leaving: bool,
     again: bool,
+    closed: bool,
     normal: Option<(i32, i32, u32, u32)>,
 }
 
@@ -103,6 +103,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         file: args.first().filter(|a| !a.starts_with("--")).cloned(),
         mpv: args.iter().filter_map(|a| a.strip_prefix("--mpv-")?.split_once('=')).map(|(a, b)| (a.into(), b.into())).collect(),
     };
+    os::say_open();
     let event_loop = EventLoop::with_user_event().build().map_err(|e| e.to_string())?;
     let wake = Wake { proxy: event_loop.create_proxy(), sent: Default::default() };
     let mut app = App { wake, args: parsed, bench, live: None, error: None, again: false };
@@ -110,31 +111,24 @@ pub fn run(args: &[String]) -> Result<(), String> {
     if let Some(e) = app.error {
         return Err(e);
     }
-    crate::update::ended_well();
     if app.again {
         crate::update::restart(args);
     }
     Ok(())
 }
 
-/// The folder with libmpv and TDLib: beside the program, or the repository's while developing.
+/// The folder with libmpv and TDLib: where an installed copy has them, or the repository's while developing.
 fn natives() -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    exe.ancestors()
-        .skip(1)
-        .map(|d| d.join("natives"))
-        .find(|d| d.join("libmpv-2.dll").is_file())
-        .ok_or_else(|| "The natives folder is missing beside TMPlayer. Install it again, or run scripts\\fetch-natives.ps1.".into())
+    os::natives(&exe)
+        .into_iter()
+        .chain(exe.ancestors().skip(1).map(|d| d.join("natives")))
+        .find(|d| d.join(os::MPV).is_file())
+        .ok_or_else(|| "The libraries TMPlayer needs are missing. Install it again, or run scripts/fetch-natives.ps1.".into())
 }
 
-fn mpv_options(s: &Settings, size: PhysicalSize<u32>) -> Vec<(&'static str, String)> {
+fn mpv_options(s: &Settings) -> Vec<(&'static str, String)> {
     let mut o: Vec<(&str, String)> = [
-        // mpv draws into a swap chain of its own, which `gfx` puts under the UI.
-        ("vo", "gpu-next"),
-        ("gpu-api", "d3d11"),
-        ("gpu-context", "d3d11"),
-        ("d3d11-output-mode", "composition"),
-        ("force-window", "yes"),
         ("idle", "yes"),
         // Nothing of mpv's own face or habits.
         ("config", "no"),
@@ -155,14 +149,14 @@ fn mpv_options(s: &Settings, size: PhysicalSize<u32>) -> Vec<(&'static str, Stri
     ]
     .map(|(a, b)| (a, b.to_string()))
     .into();
-    o.push(("d3d11-composition-size", format!("{}x{}", size.width.max(1), size.height.max(1))));
+    o.extend(crate::gfx::MPV_OPTIONS.iter().map(|(a, b)| (*a, b.to_string())));
     o.push(("volume", s.volume.to_string()));
     o
 }
 
 /// What Settings say, sent before every video.
 pub fn configure(mpv: &Mpv, s: &Settings) {
-    mpv.set("hwdec", if s.software_decoding { "no" } else { "d3d11va,auto-safe" });
+    mpv.set("hwdec", if s.software_decoding { "no" } else { crate::gfx::HWDEC });
     mpv.set("video-sync", if s.match_refresh { "display-resample" } else { "audio" });
     mpv.set("sub-scale", &format!("{:.2}", s.subtitle_scale));
     mpv.set("alang", &s.audio_languages.replace(' ', ""));
@@ -170,38 +164,10 @@ pub fn configure(mpv: &Mpv, s: &Settings) {
     mpv.set("sub-delay", "0");
 }
 
-fn keep_screen_on(on: bool) {
-    use windows::Win32::System::Power::{SetThreadExecutionState, ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED};
-    unsafe { SetThreadExecutionState(if on { ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED } else { ES_CONTINUOUS }) };
-}
-
-/// Whether the window is fullscreen or about to be.
-static FULL: AtomicBool = AtomicBool::new(false);
-
 /// The one way into fullscreen and out of it.
 pub fn fill_screen(window: &Window, to: Option<Fullscreen>) {
-    FULL.store(to.is_some(), Ordering::Relaxed);
+    os::going_full(to.is_some());
     window.set_fullscreen(to);
-}
-
-/// A maximised window that goes fullscreen still counts as maximised, and winit then leaves the
-/// room of the taskbar empty. In fullscreen the picture is to have the whole window.
-fn whole_when_full(window: &Window) {
-    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-    use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
-    use windows::Win32::UI::WindowsAndMessaging::WM_NCCALCSIZE;
-    unsafe extern "system" fn answer(h: HWND, message: u32, w: WPARAM, l: LPARAM, _: usize, _: usize) -> LRESULT {
-        if message == WM_NCCALCSIZE && w.0 != 0 && FULL.load(Ordering::Relaxed) {
-            return LRESULT(0);
-        }
-        unsafe { DefSubclassProc(h, message, w, l) }
-    }
-    if let Ok(RawWindowHandle::Win32(h)) = window.window_handle().map(|h| h.as_raw()) {
-        let set = unsafe { SetWindowSubclass(HWND(h.hwnd.get() as *mut c_void), Some(answer), 1, 0) };
-        if !set.as_bool() {
-            log::warn!("the window could not be subclassed");
-        }
-    }
 }
 
 impl Live {
@@ -221,14 +187,9 @@ impl Live {
             .with_title("TMPlayer")
             .with_theme(Some(Theme::Dark))
             .with_visible(false)
-            .with_min_inner_size(PhysicalSize::new(760, 520))
-            .with_inner_size(LogicalSize::new(1320.0, 820.0))
-            .with_window_icon(Icon::from_resource(1, None).ok())
-            // The artwork goes up to the edge. Windows still does its shadow, corners and snapping.
-            .with_decorations(false)
-            .with_undecorated_shadow(true)
-            .with_corner_preference(CornerPreference::Round)
-            .with_no_redirection_bitmap(true);
+            .with_min_inner_size(Size::from(if os::OWN_FRAME { PhysicalSize::new(760, 520).into() } else { Size::from(LogicalSize::new(760.0, 520.0)) }))
+            .with_inner_size(LogicalSize::new(1320.0, 820.0));
+        look = os::frame(look, args.aside);
         if let Some((x, y, w, h, max)) = settings.window {
             // Only where a screen still is.
             let seen = el.available_monitors().any(|m| {
@@ -241,17 +202,14 @@ impl Live {
             }
         }
         if args.aside {
-            look = look.with_active(false).with_skip_taskbar(true).with_maximized(false).with_position(PhysicalPosition::new(20_000, 200));
+            look = look.with_active(false).with_maximized(false).with_position(PhysicalPosition::new(20_000, 200));
         }
         let window = Arc::new(el.create_window(look).map_err(|e| e.to_string())?);
-        // A line in any colour would stand out against the artwork.
-        window.set_border_color(None);
-        whole_when_full(&window);
-        let size = window.inner_size();
-        let gfx = make_gfx(&window)?;
+        os::framed(&window);
+        let mut gfx = Gfx::open(&window)?;
         let (egui, input) = make_egui(&window, wake);
 
-        let mut options = mpv_options(&settings, size);
+        let mut options = mpv_options(&settings);
         if quiet {
             options.push(("mute", "yes".into()));
         }
@@ -267,6 +225,7 @@ impl Live {
                 }
             })?
         };
+        gfx.connect(&mpv)?;
         // The hub stays for as long as the process: mpv may still call into it while it shuts down.
         let hub = Arc::into_raw(core.hub.clone()) as *mut c_void;
         unsafe { mpv.add_protocol("tg", hub, crate::stream::cb_open)? };
@@ -295,6 +254,7 @@ impl Live {
             awake: false,
             leaving: false,
             again: false,
+            closed: false,
             normal: None,
         };
         live.moved();
@@ -312,7 +272,7 @@ impl Live {
             log::error!("resize: {e}");
             self.rebuild(wake);
         }
-        self.mpv.set("d3d11-composition-size", &format!("{}x{}", s.width, s.height));
+        self.gfx.tell_size(&self.mpv);
         self.settling = Some(Instant::now() + Duration::from_millis(700));
         self.moved();
         // Now and not on the next turn of the loop: while a border is dragged there is none.
@@ -330,6 +290,7 @@ impl Live {
         let Some(m) = self.window.current_monitor() else { return };
         if self.monitor != m.name() {
             self.monitor = m.name();
+            self.gfx.on_screen(&m);
             if let Some(hz) = m.refresh_rate_millihertz() {
                 self.mpv.set("display-fps-override", &format!("{:.3}", hz as f64 / 1000.0));
             }
@@ -348,7 +309,7 @@ impl Live {
         let playing = self.screens.player.is_some() && s.loaded && !s.paused;
         if playing != self.awake {
             self.awake = playing;
-            keep_screen_on(playing);
+            os::keep_screen_on(playing);
         }
     }
 
@@ -389,6 +350,7 @@ impl Live {
         } else if drawn.leave_fullscreen && full {
             fill_screen(&self.window, None);
         }
+        os::show_buttons(&self.window, drawn.buttons);
         match drawn.window {
             Some(Move::Drag) => drop(self.window.drag_window()),
             Some(Move::Resize(to)) => drop(self.window.drag_resize_window(to)),
@@ -402,9 +364,12 @@ impl Live {
 
     /// Starts the UI's graphics over, after a driver update or a graphics chip that went away.
     fn rebuild(&mut self, wake: &Wake) {
-        match make_gfx(&self.window) {
+        match Gfx::open(&self.window) {
             Ok(g) => {
                 self.gfx = g;
+                if let Err(e) = self.gfx.connect(&self.mpv) {
+                    log::error!("{e}");
+                }
                 (self.egui, self.input) = make_egui(&self.window, wake);
                 self.screens.forget_textures(wake.clone());
                 self.swapchain = 0;
@@ -418,13 +383,16 @@ impl Live {
     }
 
     fn close(&mut self) {
+        if std::mem::replace(&mut self.closed, true) {
+            return;
+        }
         let max = self.window.is_maximized();
         if let Some((x, y, w, h)) = self.normal {
             self.core.store.edit(|d| d.settings.window = Some((x, y, w, h, max)));
         }
         self.window.set_visible(false);
         self.screens.close(&self.mpv);
-        keep_screen_on(false);
+        os::keep_screen_on(false);
         let _ = unsafe { self.gfx.set_video(0) };
     }
 }
@@ -433,14 +401,6 @@ impl Screens {
     fn forget_textures(&mut self, wake: Wake) {
         self.reset_images(move || wake.send());
     }
-}
-
-fn make_gfx(window: &Window) -> Result<Gfx, String> {
-    let RawWindowHandle::Win32(h) = window.window_handle().map_err(|e| e.to_string())?.as_raw() else {
-        return Err("This is not a Windows window.".into());
-    };
-    let s = window.inner_size();
-    Gfx::new(h.hwnd.get(), s.width, s.height).map_err(|e| format!("Direct3D could not start: {e}"))
 }
 
 fn make_egui(window: &Window, wake: &Wake) -> (egui::Context, egui_winit::State) {
@@ -564,7 +524,10 @@ impl ApplicationHandler<()> for App {
     }
 
     fn exiting(&mut self, _: &ActiveEventLoop) {
-        if let Some(live) = self.live.take() {
+        if let Some(mut live) = self.live.take() {
+            // On a Mac, Quit in the menu comes straight here, and the program ends right after.
+            live.close();
+            crate::update::ended_well();
             let core = live.core.clone();
             // mpv first, which may be reading from TDLib's files; then TDLib writes itself down.
             drop(live);

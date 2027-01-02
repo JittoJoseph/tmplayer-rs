@@ -4,6 +4,7 @@ mod app;
 mod bench;
 mod cast;
 mod core;
+#[cfg_attr(target_os = "macos", path = "gfx_mac.rs")]
 mod gfx;
 mod images;
 mod logs;
@@ -11,6 +12,7 @@ mod media;
 mod meta;
 mod mpv;
 mod names;
+mod os;
 mod peek;
 mod rows;
 mod shelf;
@@ -20,6 +22,8 @@ mod subs;
 mod td;
 mod ui;
 mod update;
+#[cfg(target_os = "macos")]
+mod video_mac;
 mod web;
 
 fn main() {

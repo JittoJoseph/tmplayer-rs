@@ -24,6 +24,7 @@ use crate::media::{bytes, clock, Picture, Video};
 use crate::meta::{Details, Look, Meta, Work};
 use crate::mpv::Mpv;
 use crate::names::Name;
+use crate::os;
 use crate::rows::{self, Entry, Pick};
 use crate::shelf::{gather, Item, Names, Shelf, Title};
 use crate::store::{now, Listed};
@@ -139,6 +140,8 @@ pub struct Drawn {
     pub back: Color32,
     pub toggle_fullscreen: bool,
     pub leave_fullscreen: bool,
+    /// Whether the window's own buttons show.
+    pub buttons: bool,
     pub window: Option<Move>,
 }
 
@@ -309,7 +312,7 @@ impl Screens {
             core.store.edit(|d| d.settings.download_dir = f);
         }
 
-        let mut out = Drawn { visible: true, video: false, back: theme::BACK, toggle_fullscreen: false, leave_fullscreen: false, window: None };
+        let mut out = Drawn { visible: true, video: false, back: theme::BACK, toggle_fullscreen: false, leave_fullscreen: false, buttons: true, window: None };
         let mut buttons = !fullscreen;
         if let Some(mut p) = self.player.take() {
             if !p.ready(mpv) {
@@ -367,8 +370,16 @@ impl Screens {
                 out.toggle_fullscreen = true;
             }
         }
-        if buttons {
+        out.buttons = buttons;
+        if buttons && os::OWN_FRAME {
             self.window_buttons(ui, &mut out, maximised);
+        }
+        // What every Mac app does on these.
+        if !os::OWN_FRAME && ui.input(|i| i.modifiers.mac_cmd && i.key_pressed(Key::W)) {
+            out.window = Some(Move::Close);
+        }
+        if !os::OWN_FRAME && ui.input(|i| i.modifiers.mac_cmd && i.modifiers.ctrl && i.key_pressed(Key::F)) {
+            out.toggle_fullscreen = true;
         }
         self.updates.busy.store(self.player.is_some() || self.opening.is_some(), Ordering::Relaxed);
         if std::mem::take(&mut self.restart) {
@@ -854,10 +865,11 @@ impl Screens {
         };
         // The words lead back from their own places already.
         let inside = !matches!(page, Page::Home | Page::Browse | Page::List | Page::Search | Page::Settings);
-        let mut x = full.left() + gutter;
+        // On a Mac the window's buttons are on this side.
+        let mut x = full.left() + if fullscreen || os::OWN_FRAME { gutter } else { gutter.max(104.0) };
         if inside && self.pages.len() > 1 {
             // In the margin where there is one.
-            let room = gutter >= 52.0;
+            let room = gutter >= 52.0 && (fullscreen || os::OWN_FRAME);
             let c = if room { full.left() + gutter - 30.0 } else { x + 12.0 };
             if disc(ui, pos2(c, middle), 36.0, icon::BACK, "Back (Esc)", false, self.keys).clicked() {
                 self.back();
@@ -880,7 +892,7 @@ impl Screens {
                 to = Some(place);
             }
         }
-        let mut x = full.right() - if fullscreen { gutter + 6.0 } else { 172.0 };
+        let mut x = full.right() - if fullscreen || !os::OWN_FRAME { gutter + 6.0 } else { 172.0 };
         for (place, mark, name) in [(Page::Settings, icon::SETTINGS, "Settings"), (Page::Search, icon::SEARCH, "Search (/)")] {
             let r = Rect::from_center_size(pos2(x, middle), vec2(38.0, 38.0));
             x -= 44.0;
@@ -1319,7 +1331,7 @@ impl Screens {
                     }
                 }
             }
-            if !t.show() && parts::action(ui, icon::DOWNLOAD, "Save on this PC", "") {
+            if !t.show() && parts::action(ui, icon::DOWNLOAD, "Save on this computer", "") {
                 self.save(&t.copies()[0].video.clone());
             }
         });
@@ -1344,7 +1356,7 @@ impl Screens {
         if place > 0.0 && parts::action(ui, icon::CLOSE, "Take off Continue watching", "") {
             self.mark(v, false);
         }
-        if parts::action(ui, icon::DOWNLOAD, "Save on this PC", "") {
+        if parts::action(ui, icon::DOWNLOAD, "Save on this computer", "") {
             self.save(v);
         }
     }
@@ -1382,21 +1394,6 @@ fn qr(ui: &mut Ui, text: &str) {
             let at = r.min + vec2(16.0 + (i % n) as f32 * cell, 16.0 + (i / n) as f32 * cell);
             ui.painter().rect_filled(Rect::from_min_size(at, vec2(cell + 0.3, cell + 0.3)), 0.0, Color32::BLACK);
         }
-    }
-}
-
-/// Shows a folder, or a file in its folder, in Explorer.
-fn reveal(path: &std::path::Path, select: bool) {
-    use std::os::windows::process::CommandExt;
-    let mut c = std::process::Command::new("explorer.exe");
-    if select {
-        c.raw_arg(format!("/select,\"{}\"", path.display()));
-    } else {
-        let _ = std::fs::create_dir_all(path);
-        c.arg(path);
-    }
-    if let Err(e) = c.spawn() {
-        log::warn!("explorer: {e}");
     }
 }
 

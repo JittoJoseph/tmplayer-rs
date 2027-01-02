@@ -15,6 +15,7 @@ fn main() {
         println!("cargo:rerun-if-changed=assets/tmplayer.ico");
         let mut r = winresource::WindowsResource::new();
         r.set_icon("assets/tmplayer.ico").set("ProductName", "TMPlayer").set("FileDescription", "TMPlayer");
+        r.set("CompanyName", "TMPlayer").set("LegalCopyright", "TMPlayer contributors, GPL 3").set("OriginalFilename", "TMPlayer.exe");
         if let Err(e) = r.compile() {
             println!("cargo:warning=the icon was left out: {e}");
         }

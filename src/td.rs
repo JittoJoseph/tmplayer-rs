@@ -7,9 +7,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use libloading::os::windows::Library;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
+
+use crate::os::{self, Library};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct TdError {
@@ -38,8 +39,8 @@ pub struct Td {
 impl Td {
     /// Loads TDLib and starts its receiving thread, which hands every update to `on_update`.
     pub fn start(natives: &Path, log: &Path, on_update: impl Fn(&Arc<Td>, Value) + Send + 'static) -> Result<Arc<Td>, String> {
-        let lib = crate::mpv::load_library(&natives.join("tdjson.dll"))?;
-        let missing = |e| format!("tdjson.dll is not the version this app needs: {e}");
+        let lib = os::load_library(&natives.join(os::TDLIB))?;
+        let missing = |e| format!("TDLib is not the version this app needs: {e}");
         unsafe {
             let create: unsafe extern "C" fn() -> c_int = *lib.get(b"td_create_client_id\0").map_err(missing)?;
             let send: unsafe extern "C" fn(c_int, *const c_char) = *lib.get(b"td_send\0").map_err(missing)?;

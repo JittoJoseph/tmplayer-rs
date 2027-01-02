@@ -13,6 +13,7 @@ use parking_lot::{Mutex, MutexGuard};
 use serde_json::{json, Value};
 
 use crate::media::{Picture, Video};
+use crate::os;
 use crate::store::{now, Download, Store, Streamed};
 use crate::stream::Hub;
 use crate::td::{int, Answer, Td};
@@ -207,22 +208,22 @@ impl Places {
     /// Uses the session the Kotlin app is signed in with when there is one. Only one of the two can
     /// have it open at a time, which TDLib sees to with a lock.
     pub fn find(natives: PathBuf, home: Option<PathBuf>, own: bool, offline: bool) -> Places {
-        let local = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default());
-        let home = home.unwrap_or_else(|| local.join("TMPlayer-rs"));
-        let old = local.join("TMPlayer");
+        // Settings kept elsewhere have their files with them.
+        let cache = home.as_ref().map_or_else(os::cache, |h| h.join("cache"));
+        let home = home.unwrap_or_else(os::home);
+        let (old, old_cache, elsewhere) = os::other_app();
         let shared = !own && !offline && old.join("tdlib").join("td.binlog").is_file();
         let (database, files) = if shared {
             let named = std::env::var("TMPLAYER_CACHE_DIR").ok().map(|v| PathBuf::from(v.trim().trim_matches('"'))).filter(|p| p.is_absolute());
-            let roaming = PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("TMPlayer");
-            let chosen = [&old, &roaming].iter().find_map(|d| chosen_root(&std::fs::read_to_string(d.join("desktop.properties")).ok()?));
+            let chosen = [&old, &elsewhere].iter().find_map(|d| chosen_root(&std::fs::read_to_string(d.join("desktop.properties")).ok()?));
             let files = match (named, chosen) {
                 (Some(dir), _) => dir.join("cache"),
                 (None, Some(root)) if root.is_dir() => root.join("TMPlayer").join("cache"),
-                _ => old.join("Cache").join("cache"),
+                _ => old_cache,
             };
             (old.join("tdlib"), files)
         } else {
-            (home.join("tdlib"), home.join("cache"))
+            (home.join("tdlib"), cache)
         };
         Places { natives, home, database, files, shared, offline }
     }
@@ -255,8 +256,8 @@ fn in_use(log: &Path) -> bool {
     match std::fs::OpenOptions::new().read(true).write(true).open(log) {
         // Dropping the file lets go of the lock.
         Ok(f) => matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)),
-        // A sharing or lock violation. A file that is not there yet is nobody's.
-        Err(e) => matches!(e.raw_os_error(), Some(32 | 33)),
+        // A file that is not there yet is nobody's.
+        Err(e) => os::is_held(&e),
     }
 }
 
@@ -448,7 +449,7 @@ impl Core {
                 "api_hash": API_HASH,
                 "system_language_code": "en",
                 "device_model": "TMPlayer (Rust)",
-                "system_version": "Windows",
+                "system_version": os::SYSTEM,
                 "application_version": env!("CARGO_PKG_VERSION"),
             });
             let core = self.clone();
@@ -748,7 +749,7 @@ impl Core {
         if !set.is_empty() {
             return set.into();
         }
-        PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join("Downloads").join("TMPlayer")
+        os::downloads().join("TMPlayer")
     }
 
     /// Saves a copy of a video, where its chat allows one. Returns whether it does.
@@ -923,7 +924,7 @@ fn photo(p: &Value) -> Picture {
     }
 }
 
-/// A name Windows takes, from one that came from a stranger.
+/// A name every system takes, from one that came from a stranger.
 fn safe_name(v: &Video) -> String {
     let given = if v.file_name.is_empty() { format!("{}.mp4", v.title) } else { v.file_name.clone() };
     let clean: String = given.chars().map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '_' } else { c }).collect();
@@ -1014,6 +1015,21 @@ mod tests {
         assert_eq!(n("...mkv"), "video 9.mkv");
         assert_eq!(n(""), "T.mp4");
         assert!(n(&"x".repeat(400)).len() < 160);
+    }
+
+    /// TDLib's lock is of the other kind there is on a Mac.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_session_tdlib_has_open_is_seen() {
+        use std::os::fd::AsRawFd;
+        let path = std::env::temp_dir().join(format!("tmplayer-held-{}", std::process::id()));
+        let f = std::fs::File::create(&path).unwrap();
+        let mut lock: libc::flock = unsafe { std::mem::zeroed() };
+        (lock.l_type, lock.l_whence) = (libc::F_WRLCK as _, libc::SEEK_SET as _);
+        assert_eq!(unsafe { libc::fcntl(f.as_raw_fd(), libc::F_SETLK, &lock) }, 0);
+        let seen = in_use(&path);
+        let _ = std::fs::remove_file(&path);
+        assert!(seen);
     }
 
     #[test]

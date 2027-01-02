@@ -1,0 +1,25 @@
+TMPlayer is free software under the GNU General Public License, version 3: see LICENSE.
+Its source is at https://github.com/JittoJoseph/tmplayer-rs
+
+It comes with these, each under its own licence:
+
+  mpv                       GPL 2 or later      https://mpv.io
+  FFmpeg                    LGPL 2.1 or later   https://ffmpeg.org
+  TDLib                     Boost 1.0           https://github.com/tdlib/td
+  OpenSSL                   Apache 2.0          https://openssl.org
+  libplacebo                LGPL 2.1 or later   https://code.videolan.org/videolan/libplacebo
+  libass                    ISC                 https://github.com/libass/libass
+  FreeType                  FreeType Licence    https://freetype.org
+  HarfBuzz, FriBidi         MIT, LGPL 2.1       https://harfbuzz.github.io
+  shaderc, SPIRV-Cross      Apache 2.0          https://github.com/google/shaderc
+  GLib, gettext             LGPL 2.1 or later   https://gitlab.gnome.org/GNOME/glib
+  Little CMS, libpng, zlib  MIT, libpng, zlib   https://littlecms.com
+  egui, winit and others    MIT or Apache 2.0   Cargo.lock in the source names them all
+  Manrope                   SIL OFL 1.1         https://github.com/sharanda/manrope
+  Fluent System Icons       MIT                 https://github.com/microsoft/fluentui-system-icons
+
+The builds of mpv and what it needs come from https://github.com/open-ani/mediamp, the builds of
+TDLib from https://github.com/eilvelia/tdl. The exact versions are in the scripts folder of the source.
+
+This product uses the TMDB API but is not endorsed or certified by TMDB.
+TMPlayer is not made by Telegram.

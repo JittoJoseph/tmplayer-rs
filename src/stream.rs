@@ -12,7 +12,6 @@
 use std::collections::HashMap;
 use std::ffi::{c_char, c_int, c_void, CStr};
 use std::fs::File;
-use std::os::windows::fs::FileExt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -405,7 +404,7 @@ impl Stream {
             at.file = Some((state.path.clone(), File::open(&state.path)?));
         }
         let n = buf.len().min((end - at.pos) as usize);
-        at.file.as_ref().expect("just opened").1.seek_read(&mut buf[..n], at.pos)
+        crate::os::read_at(&at.file.as_ref().expect("just opened").1, &mut buf[..n], at.pos)
     }
 
     /// Has the download come to `pos` for a look, if playback can spare it. Returns whether to

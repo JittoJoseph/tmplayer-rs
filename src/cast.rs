@@ -330,7 +330,7 @@ struct Serving {
 
 impl Server {
     fn start(to: Ipv4Addr, show: &Show) -> Result<Server, String> {
-        let ip = here(to).ok_or("This PC is not on a network.")?;
+        let ip = here(to).ok_or("This computer is not on a network.")?;
         let listener = TcpListener::bind((ip, 0)).map_err(|e| e.to_string())?;
         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
         // Two hashers, each with keys of its own from the system's randomness.

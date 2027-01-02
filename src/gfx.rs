@@ -26,6 +26,15 @@ use windows::Win32::Graphics::DirectComposition::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
 use windows_numerics::Matrix3x2;
+use winit::monitor::MonitorHandle;
+use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use winit::window::Window;
+
+use crate::mpv::Mpv;
+
+/// How mpv hands over its picture, a swap chain of its own, and decodes it.
+pub const MPV_OPTIONS: &[(&str, &str)] = &[("vo", "gpu-next"), ("gpu-api", "d3d11"), ("gpu-context", "d3d11"), ("d3d11-output-mode", "composition"), ("force-window", "yes")];
+pub const HWDEC: &str = "d3d11va,auto-safe";
 
 const SHADER: &str = r#"
 cbuffer Screen : register(b0) { float2 screen; float2 pad; };
@@ -154,7 +163,27 @@ fn create_device() -> Result<(ID3D11Device, ID3D11DeviceContext)> {
 }
 
 impl Gfx {
-    pub fn new(hwnd: isize, width: u32, height: u32) -> Result<Gfx> {
+    pub fn open(window: &Window) -> std::result::Result<Gfx, String> {
+        let RawWindowHandle::Win32(h) = window.window_handle().map_err(|e| e.to_string())?.as_raw() else {
+            return Err("This is not a Windows window.".into());
+        };
+        let s = window.inner_size();
+        Gfx::new(h.hwnd.get(), s.width, s.height).map_err(|e| format!("Direct3D could not start: {e}"))
+    }
+
+    /// mpv draws by itself, and only has to know how large.
+    pub fn connect(&mut self, mpv: &Mpv) -> std::result::Result<(), String> {
+        self.tell_size(mpv);
+        Ok(())
+    }
+
+    pub fn tell_size(&self, mpv: &Mpv) {
+        mpv.set("d3d11-composition-size", &format!("{}x{}", self.size.0, self.size.1));
+    }
+
+    pub fn on_screen(&mut self, _: &MonitorHandle) {}
+
+    fn new(hwnd: isize, width: u32, height: u32) -> Result<Gfx> {
         let (width, height) = (width.max(1), height.max(1));
         unsafe {
             let (device, ctx) = create_device()?;

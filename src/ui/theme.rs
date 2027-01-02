@@ -2,6 +2,8 @@
 
 use egui::{Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke};
 
+use crate::os;
+
 pub const BACK: Color32 = Color32::from_rgb(11, 11, 14);
 pub const PANEL: Color32 = Color32::from_rgb(27, 27, 33);
 /// What menus lie on.
@@ -80,24 +82,22 @@ pub fn icons(size: f32) -> FontId {
 
 pub fn apply(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
-    let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
     let mut load = |name: &str, files: &[&str]| -> bool {
         for f in files {
-            if let Ok(bytes) = std::fs::read(format!("{windir}\\Fonts\\{f}")) {
+            if let Ok(bytes) = std::fs::read(os::fonts().join(f)) {
                 fonts.font_data.insert(name.into(), FontData::from_owned(bytes).into());
                 return true;
             }
         }
         false
     };
-    let text = load("segoe", &["segoeui.ttf"]);
-    let icons = load("icons", &["SegoeIcons.ttf", "segmdl2.ttf"]);
+    let text = load("text", &[os::TEXT_FONT]);
+    let icons = cfg!(not(windows)) || load("icons", os::ICON_FONTS);
     // Names in other scripts, whichever of these the system has.
-    let others: Vec<&str> = [("indic", "Nirmala.ttc"), ("indic2", "Nirmala.ttf"), ("cjk", "msyh.ttc"), ("korean", "malgun.ttf"), ("emoji", "seguiemj.ttf"), ("symbols", "seguisym.ttf")]
-        .into_iter()
-        .filter(|(n, f)| load(n, &[f]))
-        .map(|(n, _)| n)
-        .collect();
+    let others: Vec<&str> = os::OTHER_FONTS.iter().filter(|(n, f)| load(n, &[f])).map(|(n, _)| *n).collect();
+    // The same icons at the same places, for a system without them.
+    #[cfg(not(windows))]
+    fonts.font_data.insert("icons".into(), FontData::from_static(include_bytes!("../../assets/fonts/icons.ttf")).into());
     let base = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
     for (name, bytes) in [
         ("manrope", include_bytes!("../../assets/fonts/Manrope-500.ttf").as_slice()),
@@ -107,7 +107,7 @@ pub fn apply(ctx: &egui::Context) {
         fonts.font_data.insert(name.into(), FontData::from_static(bytes).into());
     }
     let family = |first: &str| -> Vec<String> {
-        [first].into_iter().chain(text.then_some("segoe")).chain(others.iter().copied()).map(String::from).chain(base.iter().cloned()).collect()
+        [first].into_iter().chain(text.then_some("text")).chain(others.iter().copied()).map(String::from).chain(base.iter().cloned()).collect()
     };
     let regular = family("manrope");
     fonts.families.insert(FontFamily::Name("strong".into()), family("manrope bold"));

@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key>
+	<string>TMPlayer</string>
+	<key>CFBundleDisplayName</key>
+	<string>TMPlayer</string>
+	<!-- Never change this: macOS keeps what TMPlayer was allowed to do by it. -->
+	<key>CFBundleIdentifier</key>
+	<string>org.tmplayer.rs</string>
+	<key>CFBundleExecutable</key>
+	<string>TMPlayer</string>
+	<key>CFBundleIconFile</key>
+	<string>tmplayer</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleShortVersionString</key>
+	<string>@VERSION@</string>
+	<key>CFBundleVersion</key>
+	<string>@VERSION@</string>
+	<!-- What the libraries of mpv were built for. -->
+	<key>LSMinimumSystemVersion</key>
+	<string>26.0</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.video</string>
+	<key>NSPrincipalClass</key>
+	<string>NSApplication</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>To find televisions in your network and play your videos on them.</string>
+	<key>NSHumanReadableCopyright</key>
+	<string>TMPlayer contributors, GPL 3</string>
+</dict>
+</plist>
