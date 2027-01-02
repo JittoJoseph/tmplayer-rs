@@ -13,10 +13,19 @@ on:
 permissions:
   contents: read
 
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 5
+  # The same for every cargo command, or it would all be built a second time.
+  MACOSX_DEPLOYMENT_TARGET: '26.0'
+  # The key pair becomes part of the program, as in every Telegram app.
+  TG_API_ID: ${{ inputs.release && secrets.TG_API_ID || '' }}
+  TG_API_HASH: ${{ inputs.release && secrets.TG_API_HASH || '' }}
+
 jobs:
   windows:
     runs-on: windows-2025
-    timeout-minutes: 60
+    timeout-minutes: 20
     defaults:
       run:
         shell: pwsh
@@ -24,22 +33,24 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Tools
+      - name: The secrets are there
+        if: inputs.release && (env.TG_API_ID == '' || env.TG_API_HASH == '')
         run: |
-          rustup update stable --no-self-update
-          rustup default stable
-          ./scripts/fetch-natives.ps1
+          throw 'The secrets TG_API_ID and TG_API_HASH are not set: nobody could sign in'
+      # What others wrote is compiled once. A release takes nothing from a cache.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: ${{ !inputs.release }}
+        with:
+          cache-on-failure: true
+      - name: Libraries
+        run: ./scripts/fetch-natives.ps1
+      # Together: the program and its tests share nearly everything.
+      - name: Build
+        run: cargo build --release --locked --bins --tests
       - name: Test
         run: cargo test --release --locked
-      # The key pair becomes part of the program, as in every Telegram app.
-      - name: Build
-        env:
-          TG_API_ID: ${{ inputs.release && secrets.TG_API_ID || '' }}
-          TG_API_HASH: ${{ inputs.release && secrets.TG_API_HASH || '' }}
-          RELEASE: ${{ inputs.release }}
-        run: |
-          if ($env:RELEASE -eq 'true' -and (-not $env:TG_API_ID -or -not $env:TG_API_HASH)) { throw 'The secrets TG_API_ID and TG_API_HASH are not set: nobody could sign in' }
-          ./scripts/package.ps1 -Release
+      - name: Package
+        run: ./scripts/package.ps1 -Release
       - name: Install, open and uninstall
         run: ./scripts/test-setup.ps1 shots
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -48,50 +59,50 @@ jobs:
           name: windows-shots
           path: shots
           if-no-files-found: ignore
+          retention-days: 7
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows
           path: dist/release
           compression-level: 0
+          retention-days: 7
 
   macos:
     runs-on: macos-26
-    timeout-minutes: 60
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Tools
+      - name: The secrets are there
+        if: inputs.release && (env.TG_API_ID == '' || env.TG_API_HASH == '')
         run: |
-          rustup update stable --no-self-update
-          rustup default stable
-          scripts/fetch-natives.sh
-      - name: Test
-        run: MACOSX_DEPLOYMENT_TARGET=26.0 cargo test --release --locked
+          echo 'The secrets TG_API_ID and TG_API_HASH are not set: nobody could sign in' >&2
+          exit 1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: ${{ !inputs.release }}
+        with:
+          cache-on-failure: true
+      - name: Libraries
+        run: scripts/fetch-natives.sh
       - name: Build
-        env:
-          TG_API_ID: ${{ inputs.release && secrets.TG_API_ID || '' }}
-          TG_API_HASH: ${{ inputs.release && secrets.TG_API_HASH || '' }}
-          RELEASE: ${{ inputs.release }}
-        run: |
-          if [ "$RELEASE" = true ] && { [ -z "$TG_API_ID" ] || [ -z "$TG_API_HASH" ]; }; then
-            echo 'The secrets TG_API_ID and TG_API_HASH are not set: nobody could sign in' >&2
-            exit 1
-          fi
-          scripts/package.sh --release
+        run: cargo build --release --locked --bins --tests
+      - name: Test
+        run: cargo test --release --locked
+      - name: Package
+        run: scripts/package.sh --release
       - name: Install, open and play
-        run: |
-          brew install --quiet ffmpeg
-          ffmpeg -v error -f lavfi -i testsrc2=size=1920x1080:rate=30 -f lavfi -i sine=frequency=440 -t 60 -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac clip.mkv
-          scripts/test-app.sh shots "$PWD/clip.mkv"
+        run: scripts/test-app.sh shots packaging/clip.mkv
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: macos-shots
           path: shots
           if-no-files-found: ignore
+          retention-days: 7
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos
           path: dist/release
           compression-level: 0
+          retention-days: 7

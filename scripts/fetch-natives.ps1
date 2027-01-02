@@ -5,6 +5,8 @@
 param([string]$Out = (Join-Path $PSScriptRoot '..\natives'))
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+# A download that breaks off is tried again, where PowerShell knows how.
+$again = if ($PSVersionTable.PSVersion.Major -ge 7) { @{ MaximumRetryCount = 3; RetryIntervalSec = 3 } } else { @{} }
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
 $mpvUrl = 'https://repo1.maven.org/maven2/org/openani/mediamp/mediamp-mpv-runtime-windows-x64/0.5.2/mediamp-mpv-runtime-windows-x64-0.5.2.jar'
@@ -18,7 +20,7 @@ $tmp = Join-Path ([IO.Path]::GetTempPath()) ("tmplayer-natives-" + [guid]::NewGu
 New-Item -ItemType Directory $tmp | Out-Null
 try {
     $jar = Join-Path $tmp 'mpv.zip'
-    Invoke-WebRequest $mpvUrl -OutFile $jar
+    Invoke-WebRequest $mpvUrl -OutFile $jar @again
     if ((Get-FileHash $jar -Algorithm SHA256).Hash -ne $mpvSha256) { throw 'libmpv: the download does not match its pinned hash' }
     $zip = [IO.Compression.ZipFile]::OpenRead($jar)
     try {
@@ -31,7 +33,7 @@ try {
     } finally { $zip.Dispose() }
 
     $tgz = Join-Path $tmp 'td.tgz'
-    Invoke-WebRequest $tdUrl -OutFile $tgz
+    Invoke-WebRequest $tdUrl -OutFile $tgz @again
     $hash = (Get-FileHash $tgz -Algorithm SHA512).Hash
     if ($hash -ne $tdSha512) { throw "TDLib: the download does not match its pinned hash ($hash)" }
     & "$env:SystemRoot\System32\tar.exe" -xzf $tgz -C $tmp

@@ -31,7 +31,7 @@ fn sign(zip: &str, version: &str, out: &str, files: Vec<Value>) {
     let text = std::env::var("UPDATE_KEY").ok().filter(|k| !k.is_empty()).or_else(|| std::fs::read_to_string("release.key").ok());
     let key = unhex(&text.expect("UPDATE_KEY or release.key")).expect("a key in hex");
     let key = Ed25519KeyPair::from_pkcs8(&key).expect("a key");
-    assert_eq!(hex(key.public_key().as_ref()), include_str!("../assets/update.pub").trim(), "this key is not the one the app knows");
+    assert_eq!(hex(key.public_key().as_ref()), include_str!("../../../assets/update.pub").trim(), "this key is not the one the app knows");
     let name = Path::new(zip).file_name().and_then(|n| n.to_str()).expect("a name");
     let mut list = json!({"version": version, "zip": entry(Path::new(zip), name)});
     if !files.is_empty() {

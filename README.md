@@ -104,7 +104,7 @@ came out on clean machines, and publishes the release, with the API pair
 and the signing key from the repository's secrets `TG_API_ID`, `TG_API_HASH` and `UPDATE_KEY`. The
 signing key is also in `release.key`, which git ignores. Keep a copy of it: without it no installed
 app takes an update again. A fork makes its own with
-`cargo run --release --example sign -- new release.key` and puts what that prints in `assets/update.pub`.
+`cargo run --manifest-path packaging/sign/Cargo.toml -- new release.key` and puts what that prints in `assets/update.pub`.
 
 How it is put together, and why: [docs/architecture.md](docs/architecture.md).
 

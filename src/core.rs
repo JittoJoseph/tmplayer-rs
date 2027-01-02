@@ -1047,8 +1047,16 @@ mod tests {
 
     #[test]
     fn the_other_apps_cache_folder_is_found() {
-        assert_eq!(chosen_root("volume=1\nstorage_root=E\\:\\\\Video\ncache_root=\n"), Some(PathBuf::from("E:\\Video")));
-        assert_eq!(chosen_root("cache_root=D\\:\\\\C\nstorage_root=E\\:\\\\V"), Some(PathBuf::from("D:\\C")));
+        #[cfg(windows)]
+        {
+            assert_eq!(chosen_root("volume=1\nstorage_root=E\\:\\\\Video\ncache_root=\n"), Some(PathBuf::from("E:\\Video")));
+            assert_eq!(chosen_root("cache_root=D\\:\\\\C\nstorage_root=E\\:\\\\V"), Some(PathBuf::from("D:\\C")));
+        }
+        #[cfg(unix)]
+        {
+            assert_eq!(chosen_root("volume=1\nstorage_root=/Volumes/My\\ Disk\ncache_root=\n"), Some(PathBuf::from("/Volumes/My Disk")));
+            assert_eq!(chosen_root("cache_root=/c\nstorage_root=/v"), Some(PathBuf::from("/c")));
+        }
         assert_eq!(chosen_root("storage_root=\n"), None);
         assert_eq!(chosen_root("storage_root=somewhere"), None);
     }
