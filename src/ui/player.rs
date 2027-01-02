@@ -641,7 +641,7 @@ impl Player {
         let wheel = motion::travel(&ctx, egui::Id::unique("waiting"), waiting && self.waits() && ours && s.loaded, 0.6, 0.15);
         let wheel = motion::both((wheel - 0.45) / 0.55);
         if wheel > 0.0 {
-            egui::Spinner::new().size(46.0).color(theme::TEXT.gamma_multiply(wheel)).paint_at(ui, Rect::from_center_size(full.center(), vec2(46.0, 46.0)));
+            parts::wait(ui, full, wheel, core.why_waiting());
         }
 
         if self.here > 0.0 {

@@ -171,14 +171,23 @@ impl Gfx {
         Gfx::new(h.hwnd.get(), s.width, s.height).map_err(|e| format!("Direct3D could not start: {e}"))
     }
 
-    /// mpv draws by itself, and only has to know how large.
-    pub fn connect(&mut self, mpv: &Mpv) -> std::result::Result<(), String> {
-        self.tell_size(mpv);
+    /// What mpv has to know before it starts: it opens its picture at once, and without a size that
+    /// fails. Mostly it tries again with the first video, but not always.
+    pub fn first_options(&self) -> Vec<(&'static str, String)> {
+        vec![("d3d11-composition-size", self.size_text())]
+    }
+
+    /// mpv draws by itself.
+    pub fn connect(&mut self, _: &Mpv) -> std::result::Result<(), String> {
         Ok(())
     }
 
+    fn size_text(&self) -> String {
+        format!("{}x{}", self.size.0, self.size.1)
+    }
+
     pub fn tell_size(&self, mpv: &Mpv) {
-        mpv.set("d3d11-composition-size", &format!("{}x{}", self.size.0, self.size.1));
+        mpv.set("d3d11-composition-size", &self.size_text());
     }
 
     pub fn on_screen(&mut self, _: &MonitorHandle) {}

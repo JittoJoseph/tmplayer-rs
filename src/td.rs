@@ -40,6 +40,7 @@ impl Td {
     /// Loads TDLib and starts its receiving thread, which hands every update to `on_update`.
     pub fn start(natives: &Path, log: &Path, on_update: impl Fn(&Arc<Td>, Value) + Send + 'static) -> Result<Arc<Td>, String> {
         let lib = os::load_library(&natives.join(os::TDLIB))?;
+        let loud = log::log_enabled!(log::Level::Debug);
         let missing = |e| format!("TDLib is not the version this app needs: {e}");
         unsafe {
             let create: unsafe extern "C" fn() -> c_int = *lib.get(b"td_create_client_id\0").map_err(missing)?;
@@ -47,8 +48,11 @@ impl Td {
             let receive: unsafe extern "C" fn(c_double) -> *const c_char = *lib.get(b"td_receive\0").map_err(missing)?;
             let execute: unsafe extern "C" fn(*const c_char) -> *const c_char = *lib.get(b"td_execute\0").map_err(missing)?;
             for request in [
-                json!({"@type": "setLogVerbosityLevel", "new_verbosity_level": 1}),
-                json!({"@type": "setLogStream", "log_stream": {"@type": "logStreamFile", "path": log.to_string_lossy(), "max_file_size": 2_000_000, "redirect_stderr": false}}),
+                json!({"@type": "setLogVerbosityLevel", "new_verbosity_level": if loud { 2 } else { 1 }}),
+                // What became of each request, which TDLib tells nowhere else.
+                json!({"@type": "setLogTagVerbosityLevel", "tag": "net_query", "new_verbosity_level": if loud { 4 } else { 1 }}),
+                json!({"@type": "setLogTagVerbosityLevel", "tag": "file_loader", "new_verbosity_level": if loud { 4 } else { 1 }}),
+                json!({"@type": "setLogStream", "log_stream": {"@type": "logStreamFile", "path": log.to_string_lossy(), "max_file_size": if loud { 50_000_000 } else { 2_000_000 }, "redirect_stderr": false}}),
             ] {
                 execute(CString::new(request.to_string()).expect("no zero bytes").as_ptr());
             }

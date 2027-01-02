@@ -34,6 +34,11 @@ const NEAR: u64 = MB;
 /// A request that got nothing is repeated after this long.
 const ASK_AGAIN: Duration = Duration::from_secs(4);
 const PRIORITY: i32 = 32;
+/// When nothing at all came for this long, the connections to Telegram are opened anew: TDLib can
+/// wait on one that quietly died, and calls that downloading.
+const SILENT: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 8000 });
+/// But not again this soon: on a slow account it would throw away what is on its way.
+const REOPEN_AGAIN: Duration = Duration::from_secs(300);
 /// What a look elsewhere asks for at a time: about one keyframe of a large video.
 const LOOK: u64 = 2 * MB;
 /// The longest it may keep the download.
@@ -117,14 +122,21 @@ pub trait Source: Send + Sync {
     fn download(&self, file: i32, offset: u64, limit: u64, failed: Box<dyn FnOnce(String) + Send>);
     /// How many bytes from `offset` are already on disk. Waits for the answer.
     fn on_disk(&self, file: i32, offset: u64) -> u64;
+    /// Opens the connections anew and lets go of a download that brings nothing.
+    fn reopen(&self, _file: i32) {}
 }
 
 impl Source for Td {
     fn download(&self, file: i32, offset: u64, limit: u64, failed: Box<dyn FnOnce(String) + Send>) {
-        let request = json!({"@type": "downloadFile", "file_id": file, "priority": PRIORITY, "offset": offset, "limit": limit, "synchronous": false});
+        let request = json!({"@type": "downloadFile", "file_id": file, "priority": PRIORITY, "offset": offset, "limit": limit, "synchronous": log::log_enabled!(log::Level::Debug)});
+        let asked = Instant::now();
         self.then(request, move |a| {
             if let Err(e) = a {
-                failed(e.message);
+                log::debug!("file {file} from {} MB ended after {:.1} s: {} {}", offset >> 20, asked.elapsed().as_secs_f32(), e.code, e.message);
+                // Told later, it is how a whole download ended, which asking again takes care of.
+                if asked.elapsed() < Duration::from_secs(1) {
+                    failed(e.message);
+                }
             }
         });
     }
@@ -132,6 +144,12 @@ impl Source for Td {
     fn on_disk(&self, file: i32, offset: u64) -> u64 {
         let request = json!({"@type": "getFileDownloadedPrefixSize", "file_id": file, "offset": offset});
         self.call(request, Duration::from_secs(3)).map_or(0, |v| int(&v["size"]).max(0) as u64)
+    }
+
+    fn reopen(&self, file: i32) {
+        // Told of a network, TDLib drops every connection it has, also when it is the same one.
+        self.send(json!({"@type": "setNetworkType", "type": {"@type": "networkTypeOther"}}));
+        self.send(json!({"@type": "cancelDownloadFile", "file_id": file, "only_if_pending": false}));
     }
 }
 
@@ -143,6 +161,12 @@ pub struct Hub {
     /// Counts the news, so a reader that looked just before some arrived does not sleep on it.
     count: AtomicU64,
     source: Mutex<Option<Arc<dyn Source>>>,
+    /// The only file streaming may ask for. Locked while it asks.
+    playing: Mutex<Option<i32>>,
+    /// When the connections were last opened anew for a video.
+    reopened: Mutex<Option<Instant>>,
+    /// Since when the video that plays waits without a single new byte.
+    dry: Mutex<Option<Instant>>,
     /// The video that plays: its file, where it is read, and how far ahead it is kept.
     reading: Mutex<Option<(i32, u64, u64)>>,
     /// Until when its download is lent to a look elsewhere.
@@ -162,6 +186,54 @@ impl Hub {
 
     fn source(&self) -> Option<Arc<dyn Source>> {
         self.source.lock().clone()
+    }
+
+    /// From now on this is the video that plays.
+    pub fn start(&self, id: i32) {
+        *self.playing.lock() = Some(id);
+    }
+
+    /// Nothing is asked for any more once this returns. mpv reads on for a moment after it was
+    /// told to stop, and a look may end later still: each would bring back a download that was just
+    /// cancelled, and TDLib lets the next video wait behind it.
+    pub fn stop(&self) {
+        *self.playing.lock() = None;
+        *self.dry.lock() = None;
+        *self.reading.lock() = None;
+        *self.lent.lock() = None;
+    }
+
+    /// Whether what plays comes from Telegram.
+    pub fn streams(&self) -> bool {
+        self.playing.lock().is_some()
+    }
+
+    /// How long the video that plays has waited without a single new byte.
+    pub fn silence(&self) -> Duration {
+        self.dry.lock().map_or(Duration::ZERO, |t| t.elapsed())
+    }
+
+    /// Returns whether it was time to.
+    fn reopen(&self, source: &Arc<dyn Source>, id: i32) -> bool {
+        let playing = self.playing.lock();
+        let mut last = self.reopened.lock();
+        if *playing != Some(id) || last.is_some_and(|t| t.elapsed() < REOPEN_AGAIN) {
+            return false;
+        }
+        *last = Some(Instant::now());
+        log::info!("nothing comes from Telegram: its connections are opened anew");
+        source.reopen(id);
+        true
+    }
+
+    fn fetch(self: &Arc<Self>, source: &Arc<dyn Source>, id: i32, from: u64, limit: u64) {
+        let playing = self.playing.lock();
+        if *playing != Some(id) {
+            log::debug!("nothing more is asked for file {id}: it is closed");
+            return;
+        }
+        let hub = self.clone();
+        source.download(id, from, limit, Box::new(move |e| hub.fail(id, e)));
     }
 
     /// Takes a TDLib `file` object, from an update or inside an answer.
@@ -227,8 +299,7 @@ impl Hub {
         let (Some(state), Some(source)) = (self.get(id), self.source()) else { return };
         let end = state.ranges.end_from(pos);
         if !state.complete && end < state.size && end - pos < ahead {
-            let hub = self.clone();
-            source.download(id, end, ahead.min(state.size - end), Box::new(move |e| hub.fail(id, e)));
+            self.fetch(&source, id, end, ahead.min(state.size - end));
         }
     }
 
@@ -303,6 +374,7 @@ impl Stream {
         }
         let look = self.hub.look.load(Ordering::Acquire);
         let mut since = None;
+        let mut dry: Option<(u64, Instant)> = None;
         loop {
             if self.cancelled.load(Ordering::Acquire) || self.aside && look != self.hub.look.load(Ordering::Acquire) {
                 self.hub.missed.fetch_or(self.aside, Ordering::AcqRel);
@@ -317,7 +389,8 @@ impl Stream {
                         at.failures = 0;
                         at.pos += n as u64;
                         let pos = at.pos;
-                        if !self.aside {
+                        if !self.aside && *self.hub.playing.lock() == Some(self.id) {
+                            *self.hub.dry.lock() = None;
                             *self.hub.reading.lock() = Some((self.id, pos, self.ahead));
                             self.look_ahead(&mut at, &state, pos, end);
                         }
@@ -383,6 +456,15 @@ impl Stream {
                 self.pause(None, Duration::from_secs(1));
                 at.asked = None;
             }
+            if dry.is_none_or(|(had, _)| had != state.downloaded) {
+                dry = Some((state.downloaded, Instant::now()));
+                if *self.hub.playing.lock() == Some(self.id) {
+                    *self.hub.dry.lock() = Some(Instant::now());
+                }
+            }
+            if dry.is_some_and(|(_, t)| t.elapsed() > SILENT) && self.hub.reopen(&self.source, self.id) {
+                at.asked = None;
+            }
             self.want(&mut at, &state, pos);
             self.pause(Some(seen), Duration::from_millis(400));
         }
@@ -424,8 +506,7 @@ impl Stream {
             *self.hub.lent.lock() = Some(Instant::now() + LENT);
             let coming = state.active && state.offset <= pos && pos <= state.offset + state.prefix + NEAR;
             if !coming {
-                let (hub, id) = (self.hub.clone(), self.id);
-                self.source.download(id, pos, LOOK.min(self.size - pos), Box::new(move |e| hub.fail(id, e)));
+                self.hub.fetch(&self.source, self.id, pos, LOOK.min(self.size - pos));
             }
             return true;
         };
@@ -467,8 +548,7 @@ impl Stream {
     fn ask(&self, at: &mut Cursor, from: u64) {
         at.asked = Some((from, Instant::now()));
         log::debug!("ask from {} MB for {} MB, reading at {} MB", from >> 20, self.ahead >> 20, at.pos >> 20);
-        let (hub, id) = (self.hub.clone(), self.id);
-        self.source.download(id, from, self.ahead.min(self.size - from), Box::new(move |e| hub.fail(id, e)));
+        self.hub.fetch(&self.source, self.id, from, self.ahead.min(self.size - from));
     }
 }
 
@@ -548,6 +628,8 @@ mod tests {
         asks: Mutex<Vec<(u64, u64)>>,
         job: Arc<Mutex<u64>>,
         refuse: bool,
+        /// It says that it downloads, and sends nothing.
+        silent: AtomicBool,
     }
 
     impl Fake {
@@ -555,9 +637,10 @@ mod tests {
             let path = std::env::temp_dir().join(format!("tmplayer-test-{}-{name}", std::process::id()));
             File::create(&path).unwrap().set_len(size).unwrap();
             let hub = Arc::new(Hub::default());
-            let fake = Arc::new(Fake { hub: Arc::downgrade(&hub), path, size, asks: Default::default(), job: Default::default(), refuse });
+            let fake = Arc::new(Fake { hub: Arc::downgrade(&hub), path, size, asks: Default::default(), job: Default::default(), refuse, silent: Default::default() });
             hub.connect(fake.clone());
             hub.absorb(&fake.file(0, 0, false));
+            hub.start(7);
             (hub, fake)
         }
 
@@ -581,6 +664,12 @@ mod tests {
             self.asks.lock().push((offset, limit));
             if self.refuse {
                 return failed("FILE_REFERENCE_EXPIRED".into());
+            }
+            if self.silent.load(Ordering::Acquire) {
+                if let Some(hub) = self.hub.upgrade() {
+                    hub.absorb(&self.file(offset, 0, true));
+                }
+                return;
             }
             let mine = {
                 let mut j = self.job.lock();
@@ -613,6 +702,12 @@ mod tests {
         fn on_disk(&self, _: i32, _: u64) -> u64 {
             // TDLib goes by what it wrote down, also when the file is gone.
             if self.path.exists() { 0 } else { 1000 }
+        }
+        fn reopen(&self, _: i32) {
+            self.silent.store(false, Ordering::Release);
+            if let Some(hub) = self.hub.upgrade() {
+                hub.absorb(&self.file(0, 0, false));
+            }
         }
     }
 
@@ -693,6 +788,56 @@ mod tests {
             assert_eq!(r.join().unwrap(), -1);
         });
         assert!(begun.elapsed() < Duration::from_millis(1500), "took {:?}", begun.elapsed());
+    }
+
+    #[test]
+    fn a_closed_video_asks_for_nothing_more() {
+        let (hub, fake) = Fake::new("closed", 200 * MB, true);
+        let s = Stream::open(&hub, 7, 7200, false).unwrap();
+        hub.stop();
+        hub.start(8);
+        // mpv has not heard yet that it is over, and reads on.
+        std::thread::scope(|t| {
+            let r = t.spawn(|| s.read(&mut [0; 16]));
+            std::thread::sleep(Duration::from_millis(600));
+            s.cancel();
+            assert_eq!(r.join().unwrap(), -1);
+        });
+        // A look that ends only now gives the download back.
+        *hub.reading.lock() = Some((7, 0, AHEAD_MIN));
+        *hub.lent.lock() = Some(Instant::now() + LENT);
+        hub.give_back(7);
+        assert_eq!(*fake.asks.lock(), [], "the next video would wait behind these");
+        hub.start(7);
+        *hub.lent.lock() = Some(Instant::now() + LENT);
+        hub.give_back(7);
+        assert_eq!(*fake.asks.lock(), [(0, AHEAD_MIN)], "opened again, it may");
+    }
+
+    #[test]
+    fn a_connection_that_went_quiet_is_opened_anew() {
+        let (hub, fake) = Fake::new("quiet", MB, false);
+        fake.silent.store(true, Ordering::Release);
+        let s = Stream::open(&hub, 7, 60, false).unwrap();
+        assert_eq!(read_exactly(&s, 1000), (0..1000).map(byte).collect::<Vec<_>>());
+        assert_eq!(fake.asks.lock().len(), 2, "once into the silence, and once after it");
+        assert!(!hub.reopen(&(fake.clone() as Arc<dyn Source>), 7), "not again so soon");
+    }
+
+    #[test]
+    fn it_is_known_how_long_nothing_came() {
+        let (hub, fake) = Fake::new("dry", MB, false);
+        fake.silent.store(true, Ordering::Release);
+        *hub.reopened.lock() = Some(Instant::now());
+        let s = Stream::open(&hub, 7, 60, false).unwrap();
+        std::thread::scope(|t| {
+            let read = t.spawn(|| read_exactly(&s, 1000).len());
+            std::thread::sleep(Duration::from_millis(700));
+            assert!(hub.silence() > Duration::from_millis(400), "{:?}", hub.silence());
+            fake.reopen(7);
+            assert_eq!(read.join().unwrap(), 1000);
+        });
+        assert_eq!(hub.silence(), Duration::ZERO);
     }
 
     #[test]

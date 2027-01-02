@@ -591,6 +591,23 @@ pub fn minutes(m: u32) -> String {
     }
 }
 
+/// The sign that a video is waited for, and after a while what for.
+pub fn wait(ui: &Ui, full: Rect, strength: f32, why: &str) {
+    const LONG: f32 = 8.0;
+    let (id, pass, now) = (egui::Id::unique("waited for"), ui.ctx().cumulative_pass_nr(), std::time::Instant::now());
+    // Not drawn in the last frame, it is another wait.
+    let since = ui.ctx().data(|d| d.get_temp::<(std::time::Instant, u64)>(id)).filter(|(_, last)| last + 1 >= pass).map_or(now, |w| w.0);
+    ui.ctx().data_mut(|d| d.insert_temp(id, (since, pass)));
+    egui::Spinner::new().size(46.0).color(theme::TEXT.gamma_multiply(strength)).paint_at(ui, Rect::from_center_size(full.center(), vec2(46.0, 46.0)));
+    let words = motion::both((since.elapsed().as_secs_f32() - LONG) / 0.4) * strength;
+    if words > 0.0 {
+        let g = ui.painter().layout(why.into(), theme::strong(15.0), theme::TEXT.gamma_multiply(words), (full.width() - 48.0).clamp(120.0, 440.0));
+        let r = Rect::from_center_size(pos2(full.center().x, full.center().y + 62.0 + g.size().y / 2.0), g.size() + vec2(32.0, 18.0));
+        ui.painter().rect_filled(r, 14.0, theme::glass(0.7).gamma_multiply(words));
+        ui.painter().galley(r.center() - g.size() / 2.0, g, theme::TEXT);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -214,6 +214,7 @@ impl Live {
         let (egui, input) = make_egui(&window, wake);
 
         let mut options = mpv_options(&settings);
+        options.extend(gfx.first_options());
         if quiet {
             options.push(("mute", "yes".into()));
         }

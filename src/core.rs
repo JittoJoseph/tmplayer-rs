@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender};
 use parking_lot::{Mutex, MutexGuard};
@@ -293,6 +293,8 @@ pub struct Core {
     pub pictures: (Sender<(i32, String)>, Receiver<(i32, String)>),
     asked_pictures: Mutex<HashSet<i32>>,
     playing: Mutex<Option<Video>>,
+    /// When Telegram last said that it holds this account back.
+    slowed: Mutex<Option<Instant>>,
     wake: Box<dyn Fn() + Send + Sync>,
     closing: AtomicBool,
 }
@@ -322,6 +324,7 @@ impl Core {
             pictures: crossbeam_channel::unbounded(),
             asked_pictures: Default::default(),
             playing: Default::default(),
+            slowed: Default::default(),
             wake: Box::new(wake),
             closing: AtomicBool::new(false),
         });
@@ -388,6 +391,10 @@ impl Core {
         match v["@type"].as_str().unwrap_or("") {
             "updateAuthorizationState" => self.authorization(td, &v["authorization_state"]),
             "updateFile" => wake = self.file(&v["file"]),
+            "updateSpeedLimitNotification" if v["is_upload"] != true => {
+                log::info!("Telegram slows this account's downloads");
+                *self.slowed.lock() = Some(Instant::now());
+            }
             "updateNewChat" => {
                 let c = &v["chat"];
                 let id = int(&c["id"]);
@@ -660,8 +667,25 @@ impl Core {
 
     // Streaming and the cache.
 
+    /// What to tell somebody who waits for a video.
+    pub fn why_waiting(&self) -> &'static str {
+        if !self.hub.streams() {
+            "The video plays as soon as enough of it is here."
+        } else if !self.model().online {
+            "There is no connection to Telegram. The video plays when it is back."
+        } else if self.slowed.lock().is_some_and(|t| t.elapsed() < Duration::from_secs(600)) {
+            "Telegram is slowing down this account's downloads for now. The video plays as soon as enough of it is here."
+        } else if self.hub.silence() > Duration::from_secs(20) {
+            // Its server can fail to read one file for a while, and send all others.
+            "Telegram is not sending this video right now. It plays by itself when Telegram does. Other videos may still work."
+        } else {
+            "Waiting for Telegram. The video plays as soon as enough of it is here."
+        }
+    }
+
     pub fn stream_opened(&self, video: &Video) {
         *self.playing.lock() = Some(video.clone());
+        self.hub.start(video.file);
         self.store.edit(|d| {
             d.streamed.retain(|s| (s.chat, s.message) != (video.chat, video.message));
             d.streamed.push(Streamed { chat: video.chat, message: video.message, bytes: 0, last: now() });
@@ -672,6 +696,8 @@ impl Core {
     /// is pointed back at what it still lacks.
     pub fn stream_closed(self: &Arc<Core>) {
         let Some(video) = self.playing.lock().take() else { return };
+        // Before the download is cancelled, or the last reads would begin it again.
+        self.hub.stop();
         let state = self.hub.get(video.file).unwrap_or_default();
         self.store.edit(|d| {
             if let Some(s) = d.streamed.iter_mut().find(|s| (s.chat, s.message) == (video.chat, video.message)) {

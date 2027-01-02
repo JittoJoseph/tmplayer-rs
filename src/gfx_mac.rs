@@ -151,6 +151,11 @@ impl Gfx {
         Ok(g)
     }
 
+    /// What mpv has to know before it starts: nothing, it is told with every picture.
+    pub fn first_options(&self) -> Vec<(&'static str, String)> {
+        vec![]
+    }
+
     /// Lets mpv draw. It has to know where to before the first video is opened.
     pub fn connect(&mut self, mpv: &Mpv) -> Result<()> {
         // The one before goes first: mpv draws for one at a time.

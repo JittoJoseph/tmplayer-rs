@@ -503,7 +503,7 @@ impl Screens {
         // Most are there before anybody would think of waiting.
         let wait = motion::both((passed - 0.35) / 0.3);
         if spin && wait > 0.0 {
-            egui::Spinner::new().size(46.0).color(theme::TEXT.gamma_multiply(wait)).paint_at(ui, Rect::from_center_size(full.center(), vec2(46.0, 46.0)));
+            parts::wait(ui, full, wait, self.core.why_waiting());
         } else if spin {
             ui.ctx().request_repaint();
         }

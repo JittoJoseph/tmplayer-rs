@@ -731,6 +731,7 @@ mod tests {
         let hub = Arc::new(Hub::default());
         let slow = Arc::new(Slow { hub: hub.clone(), from: clip, to: to.clone(), size, speed: megabytes << 20, job: Default::default(), asks: Default::default() });
         hub.connect(slow.clone());
+        hub.start(7);
         hub.absorb(&told(&to, size, 0, 0, false));
         let playing = stream::Stream::open(&hub, 7, long as u64, false).unwrap();
         let stop = std::sync::atomic::AtomicBool::new(false);
