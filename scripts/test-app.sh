@@ -63,18 +63,22 @@ if [ -n "${2:-}" ]; then
   ok 'it plays, and the video is seen'
 fi
 if [ -n "${2:-}" ]; then
-  # Hidden for a while, shown again, and left alone after its end.
+  # Hidden for a while, shown again, and paused with the key for it on a keyboard.
   quiet=$(mktemp -d)
-  open -n --env TMPLAYER_LOG=debug /Applications/TMPlayer.app --args "$PWD/$2" --home "$quiet" --own-session --offline --mpv-mute=yes --mpv-length=10
+  open -n --env TMPLAYER_LOG=debug /Applications/TMPlayer.app --args "$PWD/$2" --home "$quiet" --own-session --offline --mpv-mute=yes
   sleep 1; app=$(pgrep -x TMPlayer)
   show() { osascript -e "tell application \"System Events\" to set visible of (first process whose unix id is $app) to $1" || true; }
   sleep 2; show false; sleep 3; show true; sleep 2
   screencapture -x "$shots/back.png"
   osascript -l JavaScript -e 'ObjC.import("AppKit"); for (const down of [10, 11]) { const e = $.NSEvent.otherEventWithTypeLocationModifierFlagsTimestampWindowNumberContextSubtypeData1Data2(14, {x: 0, y: 0}, down << 8, 0, 0, $(), 8, (16 << 16) | (down << 8), -1); $.CGEventPost(0, e.CGEvent) }' || true
-  sleep 2; screencapture -x "$shots/key.png"; sleep 6
+  sleep 5; screencapture -x "$shots/key.png"
   osascript -e 'tell application id "org.tmplayer.rs" to quit' >/dev/null 2>&1 || kill -TERM $app
   for _ in $(seq 20); do pgrep -x TMPlayer >/dev/null || break; sleep 0.5; done
   cp "$quiet/tmplayer.log" "$shots/quiet.log"
   grep -E 'pictures a second|not followed|unseen|pressed' "$shots/quiet.log" || true
+  grep -qE ' [1-9][0-9]* unseen' "$shots/quiet.log" || { echo 'it draws while nobody sees it'; exit 1; }
+  grep -q 'pressed outside the window: Toggle' "$shots/quiet.log" || { echo 'the key for pausing does nothing'; exit 1; }
+  grep -q 'not followed' "$shots/quiet.log" || { echo 'it follows the screen while it is paused'; exit 1; }
+  ok 'hidden it rests, and the key pauses it'
 fi
 cp "$home/tmplayer.log" "$shots/" 2>/dev/null || true
