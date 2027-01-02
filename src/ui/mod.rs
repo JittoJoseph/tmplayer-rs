@@ -6,6 +6,7 @@ mod library;
 pub mod motion;
 mod parts;
 pub mod player;
+mod send;
 mod settings;
 mod sources;
 pub mod theme;
@@ -122,6 +123,8 @@ pub struct Screens {
     reach: usize,
     far: Far,
     folder: (crossbeam_channel::Sender<String>, crossbeam_channel::Receiver<String>),
+    send: send::State,
+    gathered: Instant,
 }
 
 struct Label<'a> {
@@ -234,6 +237,8 @@ impl Screens {
             updates,
             restart: false,
             folder: crossbeam_channel::unbounded(),
+            send: Default::default(),
+            gathered: Instant::now(),
         }
     }
 
@@ -359,6 +364,8 @@ impl Screens {
                 ctx.request_repaint();
             }
         } else if let Some(mut p) = self.player.take() {
+            // The question over the video has the keys to itself.
+            let held = if self.send.asks() { ui.input_mut(|i| std::mem::take(&mut i.events)) } else { vec![] };
             let curtain = motion::both(motion::travel(&ctx, egui::Id::unique("curtain"), !p.ready(mpv), 0.0, 0.5));
             if curtain > 0.0 {
                 ui.set_opacity(curtain);
@@ -371,6 +378,7 @@ impl Screens {
                 p.rename(now, then);
             }
             let (mut ask, drawn) = p.show(ui, &core, mpv, fullscreen);
+            ui.input_mut(|i| i.events.extend(held));
             if let Some(v) = p.wanted() {
                 ask = Ask::Open(v);
             }
@@ -430,6 +438,11 @@ impl Screens {
         if !os::OWN_FRAME && ui.input(|i| i.modifiers.mac_cmd && i.modifiers.ctrl && i.key_pressed(Key::F)) {
             out.toggle_fullscreen = true;
         }
+        if out.window == Some(Move::Close) && !self.may_close() {
+            out.window = None;
+            ctx.request_repaint();
+        }
+        self.cards(ui, &mut out);
         self.updates.busy.store(self.player.is_some() || self.opening.is_some(), Ordering::Relaxed);
         if std::mem::take(&mut self.restart) {
             out.window = Some(Move::Restart);
@@ -718,6 +731,13 @@ impl Screens {
                 }
             });
         }
+        // Thousands of videos are not put together anew for each page of them that comes.
+        if go && self.reach > 3000 && self.gathered.elapsed() < Duration::from_millis(700) {
+            if let Some((_, had)) = self.shelves.get(&key) {
+                return had.clone();
+            }
+        }
+        self.gathered = Instant::now();
         let videos = self.chosen(if own.is_empty() { videos } else { together(videos, own) });
         self.shelf(&key, &videos)
     }
@@ -786,20 +806,21 @@ impl Screens {
     fn shell(&mut self, ui: &mut Ui, out: &mut Drawn, fullscreen: bool) {
         let page = self.pages.last().cloned().unwrap_or(Page::Home);
         let typing = ui.ctx().text_edit_focused();
+        let asks = self.send.asks();
         let (find, leave) = ui.input(|i| {
             let find = i.modifiers.command && i.key_pressed(Key::F) || !typing && i.key_pressed(Key::Slash);
             (find, i.key_pressed(Key::Escape) || !typing && i.key_pressed(Key::Backspace) || i.pointer.button_pressed(egui::PointerButton::Extra1))
         });
-        if find {
+        if find && !asks {
             self.go(Page::Search);
         }
-        if leave && !egui::Popup::is_any_open(ui.ctx()) && !self.back() && fullscreen {
+        if leave && !asks && !self.send.has_panel() && !egui::Popup::is_any_open(ui.ctx()) && !self.back() && fullscreen {
             out.leave_fullscreen = true;
         }
         self.in_row = false;
         self.fence = None;
         let arrow = ui.input(|i| [Key::ArrowUp, Key::ArrowDown, Key::ArrowLeft, Key::ArrowRight].into_iter().any(|k| i.key_pressed(k)));
-        if arrow && ui.memory(|m| m.focused().is_none()) {
+        if arrow && !asks && ui.memory(|m| m.focused().is_none()) {
             ui.memory_mut(|m| m.move_focus(egui::FocusDirection::Next));
         }
 
@@ -858,7 +879,9 @@ impl Screens {
         ui.set_opacity(1.0);
         let all = focusable(ui);
         self.bar = all.iter().skip(stops.len()).map(|s| s.0).collect();
-        self.up_and_down(ui, &stops, &all);
+        if !asks {
+            self.up_and_down(ui, &stops, &all);
+        }
     }
 
     /// Up and down go to the nearest row, and in it to what is closest. egui looks only within a
@@ -975,7 +998,8 @@ impl Screens {
             self.pages.truncate(1);
             self.go(to);
         }
-        self.update_button(ui, x + 18.0);
+        let free = self.sending_chip(ui, x + 18.0);
+        self.update_button(ui, free);
     }
 
     fn update_button(&mut self, ui: &mut Ui, right: f32) {
@@ -1371,6 +1395,9 @@ impl Screens {
                         self.mark(&v, true);
                     }
                 }
+            }
+            if parts::action(ui, icon::SEND, "Send", "") {
+                self.send_title(t);
             }
             if !t.show() && parts::action(ui, icon::DOWNLOAD, "Save on this computer", "") {
                 self.save(&t.copies()[0].video.clone());

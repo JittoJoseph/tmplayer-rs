@@ -56,9 +56,18 @@ fn quality(w: &Work) -> f32 {
     ((votes * w.rating + 60.0 * 6.0) / (votes + 60.0) / 10.0).clamp(0.0, 1.0)
 }
 
+pub fn in_kind_named(w: &Work, name: &str) -> bool {
+    KINDS.iter().any(|k| k.0 == name && in_kind(w, k.1))
+}
+
 pub fn kinds(all: &[Entry]) -> Vec<String> {
-    let has = |g: &[&str]| all.iter().filter_map(|e| e.work.as_deref()).any(|w| in_kind(w, g));
-    KINDS.iter().filter(|(_, g)| has(g)).map(|k| k.0.to_string()).collect()
+    kinds_of(all.iter().filter_map(|e| e.work.as_deref())).into_iter().map(|k| k.0).collect()
+}
+
+pub fn kinds_of<'a>(works: impl Iterator<Item = &'a Work>) -> Vec<(String, usize)> {
+    let works: Vec<&Work> = works.collect();
+    let count = |g: &[&str]| works.iter().filter(|w| in_kind(w, g)).count();
+    KINDS.iter().map(|k| (k.0.to_string(), count(k.1))).filter(|k| k.1 > 0).collect()
 }
 
 pub fn tongues(all: &[Entry]) -> Vec<String> {

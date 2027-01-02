@@ -63,6 +63,7 @@ power, fonts. `update/` has how each of them is replaced.
 | `names.rs` | A file name or caption into a title, a year, a season and an episode. |
 | `shelf.rs` | Videos into titles: copies together, episodes in order, what to play next. |
 | `rows.rs` | Titles into rows: genres, languages, ratings, and what was watched. No UI in it. |
+| `send.rs` | Forwarding to another chat: which copy of what, in which order, and the job that outlives a restart. |
 | `web.rs` | HTTPS with limits on size and time, and plain HTTP for devices in the house only. |
 | `meta.rs` | TMDB: posters, descriptions, episodes and cast, kept on disk. |
 | `subs.rs` | OpenSubtitles: what there is for a video, and one of them. |
@@ -70,6 +71,7 @@ power, fonts. `update/` has how each of them is replaced.
 | `images.rs` | Pictures, decoded off the UI thread, the least recently seen ones dropped. |
 | `ui/mod.rs` | The pages and the way between them, the top bar, rows and cards, keyboard focus. |
 | `ui/home.rs`, `title.rs`, `library.rs`, `settings.rs`, `player.rs` | One page each, or a few alike, in [egui](https://github.com/emilk/egui). |
+| `ui/send.rs` | The cards that ask what to send and where to, and the panel with how far it is. |
 | `ui/motion.rs` | How things come and go: the curves, one page giving way to the next. |
 | `ui/parts.rs`, `theme.rs` | The pieces they are made of: colours, type, buttons, cards, fades. |
 | `update.rs` | New versions: looked for, fetched, checked, put in place, and taken back. |
@@ -79,8 +81,8 @@ power, fonts. `update/` has how each of them is replaced.
 ## Threads
 
 The UI thread never waits for anything. mpv has its own threads. TDLib has one that receives. mpv's
-reader blocks in `stream.rs` on a condition that TDLib's file updates signal. Each of them wakes the
-window with one event, however much happened.
+reader blocks in `stream.rs` on a condition that TDLib's file updates signal. Sending has one that
+may wait for TDLib. Each of them wakes the window with one event, however much happened.
 
 ## Streaming
 
@@ -155,6 +157,14 @@ take their names, the program last. No installer or script is needed.
 
 A version that twice does not reach eight seconds or an orderly end is replaced by the one before it,
 and not taken again. No download starts while a video plays.
+
+## Sending
+
+A job stands in the settings file: what is left, in lots of up to 50 from one chat, and how many went.
+One thread in `core.rs` takes a lot at a time. It writes down that a request is on its way before it
+asks, so after a crash or a close it first looks in the other chat for what arrived, and nothing goes
+twice. The newest 50 titles go last and in the order of the library; the rest goes in as few requests
+as it can. When Telegram asks for a break it is kept to the second, and the pauses after it are longer.
 
 ## The session
 

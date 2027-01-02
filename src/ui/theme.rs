@@ -51,6 +51,9 @@ pub mod icon {
     pub const LEFT: &str = "\u{E76B}";
     pub const RIGHT: &str = "\u{E76C}";
     pub const DOWN: &str = "\u{E70D}";
+    pub const UP: &str = "\u{E70E}";
+    pub const SEND: &str = "\u{E724}";
+    pub const ALONG: &str = "\u{E72A}";
     pub const MORE: &str = "\u{E712}";
     pub const SEEN: &str = "\u{E7B3}";
     pub const FIT: &str = "\u{E9A6}";

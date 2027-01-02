@@ -562,12 +562,7 @@ impl Screens {
         let x = r.left() + 64.0 * k;
         let g = words(p, &c.title, theme::body(16.0 * k), ink, r.right() - 50.0 * k - x, 1);
         p.galley(pos2(x, r.center().y - g.size().y / 2.0), g, ink);
-        let mark = pos2(r.right() - 24.0 * k, r.center().y);
-        p.circle_stroke(mark, 11.25 * k, Stroke::new(1.5 * k, Color32::from_white_alpha(61).gamma_multiply(1.0 - there)));
-        if there > 0.0 {
-            p.circle_filled(mark, 12.0 * k * there, Color32::WHITE);
-            motion::mark(p, mark, icon::CHECK, theme::icons(11.5 * k), Color32::BLACK.gamma_multiply(there), there);
-        }
+        parts::tick(p, pos2(r.right() - 24.0 * k, r.center().y), k, there);
         if self.came == Some(resp.id) {
             ui.scroll_to_rect(r.expand2(vec2(0.0, 34.0 * k)), None);
         }
@@ -624,7 +619,7 @@ fn pill_width(ui: &Ui, text: &str, side: f32) -> f32 {
     ui.painter().layout_no_wrap(text.into(), theme::strong(15.5), Color32::WHITE).size().x + side * 2.0
 }
 
-fn pill(ui: &mut Ui, r: Rect, text: &str, on: bool, code: Option<f32>) -> bool {
+pub(super) fn pill(ui: &mut Ui, r: Rect, text: &str, on: bool, code: Option<f32>) -> bool {
     let resp = ui.interact(r, ui.scope_id().with(("pill", r.top() as i32 / 8, code.is_some())), if on { Sense::click() } else { Sense::hover() });
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, on, text));
     let t = if on { lift(ui, &resp, parts::keys(ui)) } else { 0.0 };
@@ -653,7 +648,7 @@ fn pill(ui: &mut Ui, r: Rect, text: &str, on: bool, code: Option<f32>) -> bool {
     resp.clicked()
 }
 
-fn dim(ui: &mut Ui, r: Rect, text: &str) -> bool {
+pub(super) fn dim(ui: &mut Ui, r: Rect, text: &str) -> bool {
     let resp = ui.interact(r, ui.scope_id().with("dim"), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
     let t = lift(ui, &resp, parts::keys(ui));
@@ -705,7 +700,7 @@ fn switch(ui: &mut Ui, at: &mut Pen, names: [&str; 2], second: bool) -> Option<b
     picked
 }
 
-fn edit<'a>(text: &'a mut String, hint: &str, font: egui::FontId, wide: f32) -> egui::TextEdit<'a> {
+pub(super) fn edit<'a>(text: &'a mut String, hint: &str, font: egui::FontId, wide: f32) -> egui::TextEdit<'a> {
     egui::TextEdit::singleline(text)
         .hint_text(RichText::new(hint).font(font.clone()).color(FAINT))
         .char_limit(256)

@@ -156,6 +156,14 @@ pub fn badge(p: &Painter, text: &str, font: FontId, at: Pos2, to_left: bool, fil
     r
 }
 
+pub fn tick(p: &Painter, at: Pos2, k: f32, there: f32) {
+    p.circle_stroke(at, 11.25 * k, Stroke::new(1.5 * k, Color32::from_white_alpha(61).gamma_multiply(1.0 - there)));
+    if there > 0.0 {
+        p.circle_filled(at, 12.0 * k * there, Color32::WHITE);
+        motion::mark(p, at, icon::CHECK, theme::icons(11.5 * k), Color32::BLACK.gamma_multiply(there), there);
+    }
+}
+
 pub fn progress(p: &Painter, r: Rect, part: f32) {
     p.rect_filled(r, r.height() / 2.0, Color32::from_white_alpha(70));
     p.rect_filled(Rect::from_min_size(r.min, vec2((r.width() * part.clamp(0.0, 1.0)).max(r.height()), r.height())), r.height() / 2.0, theme::ACCENT);
@@ -243,9 +251,13 @@ pub fn filter(ui: &mut Ui, at: Pos2, any: &str, names: &[String], now: &mut Opti
 
 pub fn choose(ui: &Ui, resp: &Response, names: &[&str], now: usize, rows: usize, wide: f32) -> Option<usize> {
     let items: Vec<(&str, String, bool)> = names.iter().enumerate().map(|(i, n)| (*n, String::new(), i == now)).collect();
+    choose_of(ui, resp, &items, rows, wide)
+}
+
+pub fn choose_of(ui: &Ui, resp: &Response, items: &[(&str, String, bool)], rows: usize, wide: f32) -> Option<usize> {
     let mut picked = None;
     let columns = columns(ui, items.len(), rows, wide);
-    menu(resp, wide * columns as f32, |ui| picked = grid(ui, &items, columns, wide));
+    menu(resp, wide * columns as f32, |ui| picked = grid(ui, items, columns, wide));
     picked
 }
 
@@ -494,6 +506,23 @@ pub fn plain(ui: &mut Ui, right: f32, middle: f32, text: &str, ink: Color32) -> 
     p.rect_filled(r, 12.0, Color32::from_white_alpha(22 + (26.0 * t) as u8));
     halo(ui, &resp, r, 12.0);
     p.galley(pos2(r.left() + 16.0, middle - g.size().y / 2.0), g, ink);
+    resp
+}
+
+pub fn plain_width(ui: &Ui, text: &str) -> f32 {
+    ui.painter().layout_no_wrap(text.into(), theme::strong(14.0), theme::TEXT).size().x + 32.0
+}
+
+pub fn marked(ui: &mut Ui, at: Pos2, mark: &str, text: &str) -> Response {
+    let r = Rect::from_min_size(at, vec2(plain_width(ui, text) + 24.0, 38.0));
+    let resp = ui.interact(r, ui.scope_id().with(("marked", text)), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
+    let t = lift(ui, &resp, keys(ui));
+    let p = ui.painter();
+    p.rect_filled(r, 12.0, Color32::from_white_alpha(22 + (26.0 * t) as u8));
+    halo(ui, &resp, r, 12.0);
+    p.text(pos2(r.left() + 23.0, r.center().y), Align2::CENTER_CENTER, mark, theme::icons(14.0), theme::TEXT);
+    p.text(pos2(r.left() + 40.0, r.center().y), Align2::LEFT_CENTER, text, theme::strong(14.0), theme::TEXT);
     resp
 }
 

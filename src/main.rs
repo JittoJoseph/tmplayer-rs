@@ -15,6 +15,7 @@ mod names;
 mod os;
 mod peek;
 mod rows;
+mod send;
 mod shelf;
 mod store;
 mod stream;

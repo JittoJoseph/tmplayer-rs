@@ -54,6 +54,13 @@ impl Screens {
                 x += parts::filter(ui, f.at(x), any, names, now) + 4.0;
             }
         }
+        if !all.is_empty() {
+            let wide = parts::plain_width(ui, "Send") + 24.0;
+            let at = (f.origin.x + f.width - f.gutter - wide).max(f.origin.x + x);
+            if parts::marked(ui, pos2(at, f.origin.y + f.y), icon::SEND, "Send").clicked() {
+                self.send_library();
+            }
+        }
         f.y += 60.0;
         let list = rows::picked(&all, &self.pick);
         let whole = ui.opacity();

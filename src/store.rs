@@ -130,6 +130,7 @@ pub struct Data {
     pub downloads: Vec<Download>,
     pub imported: bool,
     pub list: BTreeMap<String, Listed>,
+    pub sending: Option<crate::send::Job>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]

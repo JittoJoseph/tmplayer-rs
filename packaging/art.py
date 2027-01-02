@@ -97,7 +97,7 @@ REGULAR = {
     0xE73F: "arrow_minimize", 0xE767: "speaker_2", 0xE74F: "speaker_mute", 0xE7F0: "closed_caption", 0xE893: "next",
     0xED3C: "skip_back_10", 0xED3D: "skip_forward_30", 0xE73E: "checkmark", 0xE711: "dismiss", 0xE72C: "arrow_clockwise",
     0xE8B7: "folder", 0xE710: "add", 0xE946: "info", 0xF0E2: "grid", 0xE7C4: "slide_multiple", 0xE8FD: "text_bullet_list_ltr",
-    0xE76B: "chevron_left", 0xE76C: "chevron_right", 0xE70D: "chevron_down", 0xE712: "more_horizontal", 0xE7B3: "eye",
+    0xE76B: "chevron_left", 0xE76C: "chevron_right", 0xE70D: "chevron_down", 0xE70E: "chevron_up", 0xE724: "send", 0xE72A: "arrow_right", 0xE712: "more_horizontal", 0xE7B3: "eye",
     0xE9A6: "page_fit", 0xE7F4: "tv", 0xE921: "subtract", 0xE922: "maximize", 0xE923: "square_multiple", 0xE8BB: "dismiss",
 }
 FILLED = {0xF5B0: "play", 0xF8AE: "pause", 0xE735: "star"}

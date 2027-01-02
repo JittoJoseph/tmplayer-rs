@@ -467,6 +467,7 @@ impl ApplicationHandler<()> for App {
         }
         let response = live.input.on_window_event(&live.window, &event);
         match &event {
+            WindowEvent::CloseRequested if !live.screens.may_close() => live.window.request_redraw(),
             WindowEvent::CloseRequested => {
                 live.close();
                 el.exit();

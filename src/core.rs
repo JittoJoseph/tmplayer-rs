@@ -13,9 +13,10 @@ use serde_json::{json, Value};
 
 use crate::media::{Picture, Video};
 use crate::os;
+use crate::send::{self, Heard, Job, Kind, May, Progress, Seat, State, Wire};
 use crate::store::{now, Download, Store, Streamed};
 use crate::stream::Hub;
-use crate::td::{int, Answer, Td};
+use crate::td::{int, Answer, Td, TdError};
 
 const API_ID: &str = env!("TG_API_ID");
 const API_HASH: &str = env!("TG_API_HASH");
@@ -47,7 +48,39 @@ pub struct Chat {
     pub secret: bool,
     pub colour: u8,
     pub accent: i64,
+    pub peer: Peer,
+    pub allows: bool,
 }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Peer {
+    #[default]
+    Unknown,
+    User(i64),
+    Basic(i64),
+    Super(i64),
+}
+
+fn peer(t: &Value) -> Peer {
+    match t["@type"].as_str().unwrap_or("") {
+        "chatTypePrivate" => Peer::User(int(&t["user_id"])),
+        "chatTypeBasicGroup" => Peer::Basic(int(&t["basic_group_id"])),
+        "chatTypeSupergroup" => Peer::Super(int(&t["supergroup_id"])),
+        _ => Peer::Unknown,
+    }
+}
+
+/// A chat one can write in.
+#[derive(Clone, Debug)]
+pub struct Room {
+    pub chat: Chat,
+    pub kind: Kind,
+    pub members: i64,
+    pub slow: bool,
+}
+
+/// Telegram's own notices, its replies and its codes.
+const NOBODY: [i64; 3] = [777_000, 1_271_266_957, 489_000];
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum FeedKey {
@@ -72,6 +105,8 @@ fn named(c: &Chat) -> Chat {
     let mut c = c.clone();
     if c.id == crate::shelf::saved() {
         c.title = SAVED.into();
+    } else if c.title.trim().is_empty() {
+        c.title = "Deleted account".into();
     }
     c
 }
@@ -210,6 +245,9 @@ pub struct Model {
     pub online: bool,
     caught_up: u64,
     pub me: String,
+    people: HashMap<i64, bool>,
+    seats: HashMap<Peer, Seat>,
+    slow: HashMap<i64, u64>,
 }
 
 impl Model {
@@ -225,6 +263,40 @@ impl Model {
         let mut all: Vec<Chat> = self.chats.values().filter(|c| c.order <= 0 && !c.secret && wanted(c.id)).map(named).collect();
         all.sort_by(|a, b| (&a.title, a.id).cmp(&(&b.title, b.id)));
         all
+    }
+
+    /// Saved Messages first, then as in Telegram. Neither bots nor channels everybody can see.
+    pub fn rooms(&mut self) -> Vec<Room> {
+        let me = crate::shelf::saved();
+        let mut all: Vec<Room> = self.chats().into_iter().filter(|c| c.id != me).filter_map(|c| self.room(c)).collect();
+        if me != 0 {
+            let chat = self.chats.get(&me).cloned().unwrap_or(Chat { id: me, ..Default::default() });
+            all.insert(0, Room { chat: named(&chat), kind: Kind::Me, members: 1, slow: false });
+        }
+        all
+    }
+
+    fn room(&self, chat: Chat) -> Option<Room> {
+        let seat = self.seats.get(&chat.peer).copied().unwrap_or_default();
+        let (kind, may) = match chat.peer {
+            Peer::User(id) => (Kind::Person, chat.allows && !NOBODY.contains(&id) && self.people.get(&id).copied().unwrap_or(false)),
+            Peer::Basic(_) | Peer::Super(_) => (if seat.channel { Kind::Channel } else { Kind::Group }, seat.may == May::Yes || seat.may == May::Member && chat.allows),
+            Peer::Unknown => return None,
+        };
+        (may && !chat.secret && !(seat.channel && seat.public)).then_some(Room { chat, kind, members: seat.members, slow: seat.slow })
+    }
+
+    /// How long a chat in slow mode makes one wait between two messages.
+    pub fn slow_for(&self, chat: i64) -> Option<u64> {
+        self.slow.get(&chat).copied()
+    }
+
+    pub fn chat(&self, id: i64) -> Option<Chat> {
+        self.chats.get(&id).map(named)
+    }
+
+    pub fn is_locked(&self, chat: i64) -> bool {
+        self.chats.get(&chat).is_some_and(|c| c.locked)
     }
 
     pub fn knows(&self, id: i64) -> bool {
@@ -390,6 +462,8 @@ pub struct Core {
     slowed: Mutex<Option<Instant>>,
     wake: Box<dyn Fn() + Send + Sync>,
     closing: AtomicBool,
+    sender: (Sender<Heard>, Receiver<Heard>),
+    sends: Mutex<()>,
 }
 
 impl Core {
@@ -420,7 +494,11 @@ impl Core {
             slowed: Default::default(),
             wake: Box::new(wake),
             closing: AtomicBool::new(false),
+            sender: crossbeam_channel::unbounded(),
+            sends: Default::default(),
         });
+        let post = Post(core.clone());
+        let _ = std::thread::Builder::new().name("send".into()).spawn(move || post.go_on());
         core.connect();
         core
     }
@@ -492,7 +570,7 @@ impl Core {
                 let mut m = self.model();
                 let accent = int(&c["accent_color_id"]);
                 let colour = colour(accent, id, &m.accents);
-                m.chats.insert(id, Chat { id, colour, accent, title: c["title"].as_str().unwrap_or("").into(), photo: photo(&c["photo"]), order: 0, locked: c["has_protected_content"] == true, secret: c["type"]["@type"] == "chatTypeSecret" });
+                m.chats.insert(id, Chat { id, colour, accent, title: c["title"].as_str().unwrap_or("").into(), photo: photo(&c["photo"]), order: 0, locked: c["has_protected_content"] == true, secret: c["type"]["@type"] == "chatTypeSecret", peer: peer(&c["type"]), allows: send::allows(&c["permissions"]) });
                 for p in c["positions"].as_array().into_iter().flatten() {
                     m.set_position(id, p);
                 }
@@ -513,6 +591,29 @@ impl Core {
                 if !gone.is_empty() {
                     self.note(Note::Gone(gone));
                 }
+            }
+            "updateMessageSendSucceeded" | "updateMessageSendFailed" => {
+                wake = v["@type"] == "updateMessageSendSucceeded" && self.model().arrived(&v["message"]);
+                if let Some(h) = send::heard(&v) {
+                    let _ = self.sender.0.send(h);
+                }
+            }
+            "updateUser" => {
+                let u = &v["user"];
+                self.model().people.insert(int(&u["id"]), u["type"]["@type"] == "userTypeRegular");
+                wake = false;
+            }
+            "updateBasicGroup" | "updateSupergroup" => {
+                let (g, big) = if v["supergroup"].is_null() { (&v["basic_group"], false) } else { (&v["supergroup"], true) };
+                let id = int(&g["id"]);
+                self.model().seats.insert(if big { Peer::Super(id) } else { Peer::Basic(id) }, send::seat(g));
+                wake = false;
+            }
+            "updateChatPermissions" => {
+                if let Some(c) = self.model().chats.get_mut(&int(&v["chat_id"])) {
+                    c.allows = send::allows(&v["permissions"]);
+                }
+                wake = false;
             }
             "updateChatTitle" => {
                 if let Some(c) = self.model().chats.get_mut(&int(&v["chat_id"])) {
@@ -548,6 +649,7 @@ impl Core {
                 let on = v["state"]["@type"] == "connectionStateReady";
                 if !std::mem::replace(&mut self.model().online, on) && on {
                     self.catch_up(td);
+                    let _ = self.sender.0.send(Heard::Poke);
                 }
             }
             _ => wake = false,
@@ -1047,8 +1149,49 @@ impl Core {
     pub fn sign_out(&self) {
         if let Some(td) = self.td() {
             td.send(json!({"@type": "logOut"}));
-            self.store.edit(|d| d.settings.chats = Default::default());
+            self.store.edit(|d| {
+                d.settings.chats = Default::default();
+                d.sending = None;
+            });
         }
+    }
+
+    pub fn send_on(&self, job: Job) {
+        self.store.edit(|d| d.sending = Some(job));
+        self.poke();
+    }
+
+    pub fn sending(&self) -> Option<Progress> {
+        let online = self.model().online;
+        self.store.get().sending.as_ref().map(|j| j.progress(online, now()))
+    }
+
+    pub fn set_sending(&self, to: State) {
+        self.store.edit(|d| {
+            if let Some(j) = &mut d.sending {
+                j.state = to;
+            }
+        });
+        self.poke();
+    }
+
+    pub fn forget_sending(&self) -> Option<Job> {
+        self.store.edit(|d| d.sending.take())
+    }
+
+    fn poke(&self) {
+        let _ = self.sender.0.send(Heard::Poke);
+        (self.wake)();
+    }
+
+    pub fn ask_slow(self: &Arc<Core>, chat: i64) {
+        let (Some(td), Some(Peer::Super(id))) = (self.td(), self.model().chats.get(&chat).map(|c| c.peer)) else { return };
+        let core = self.clone();
+        td.then(json!({"@type": "getSupergroupFullInfo", "supergroup_id": id}), move |a| {
+            let n = a.map_or(60, |a| int(&a["slow_mode_delay"]).clamp(0, 24 * 3600) as u64);
+            core.model().slow.insert(chat, n.max(1));
+            (core.wake)();
+        });
     }
 
     /// Lets TDLib write everything down. Without this the other app would find a session in use.
@@ -1056,6 +1199,9 @@ impl Core {
         if self.closing.swap(true, Ordering::AcqRel) {
             return;
         }
+        let _ = self.sender.0.send(Heard::Poke);
+        // What is on its way is written down first, if that does not take long.
+        drop(self.sends.try_lock_for(Duration::from_millis(1500)));
         self.store.flush();
         let Some(td) = self.td() else { return };
         if self.model().auth == Auth::Ready {
@@ -1067,6 +1213,50 @@ impl Core {
             std::thread::sleep(Duration::from_millis(10));
         }
         self.store.flush();
+    }
+}
+
+struct Post(Arc<Core>);
+
+impl Post {
+    fn go_on(&self) {
+        let mut next = Instant::now();
+        while !self.closing() {
+            let active = self.0.store.get().sending.as_ref().is_some_and(|j| j.state == State::Sending);
+            let wait = if active { next.saturating_duration_since(Instant::now()) } else { Duration::from_secs(3600) };
+            if !wait.is_zero() {
+                self.heard(wait);
+                continue;
+            }
+            let rest = {
+                let _busy = self.0.sends.lock();
+                send::turn(self, &self.0.store)
+            };
+            next = Instant::now() + rest;
+            (self.0.wake)();
+        }
+    }
+}
+
+impl Wire for Post {
+    fn ask(&self, request: Value) -> Answer {
+        match self.0.td() {
+            Some(td) => td.call(request, WAIT),
+            None => Err(TdError { code: 500, message: "TDLib is closed".into() }),
+        }
+    }
+
+    fn heard(&self, wait: Duration) -> Option<Heard> {
+        self.0.sender.1.recv_timeout(wait).ok()
+    }
+
+    fn online(&self) -> bool {
+        let m = self.0.model();
+        m.online && m.auth == Auth::Ready
+    }
+
+    fn closing(&self) -> bool {
+        self.0.closing.load(Ordering::Acquire)
     }
 }
 
@@ -1238,6 +1428,22 @@ mod tests {
         assert_eq!(m.chats_beside(|_| true).iter().map(|c| c.id).collect::<Vec<_>>(), [2], "neither the one on it nor the secret one");
         assert!(m.chats_beside(|id| id == 9).is_empty());
         assert!(m.knows(2) && !m.knows(9));
+    }
+
+    #[test]
+    fn only_chats_one_can_write_in_are_offered() {
+        let mut m = Model::default();
+        let mut add = |id: i64, peer: Peer, allows: bool| {
+            m.chats.insert(id, Chat { id, order: id, peer, allows, title: id.to_string(), ..Default::default() });
+        };
+        for (id, p, allows) in [(1, Peer::User(1), true), (2, Peer::User(2), true), (3, Peer::Basic(3), true), (4, Peer::Super(4), false), (5, Peer::Super(5), false), (6, Peer::Super(6), false), (7, Peer::User(777_000), true), (8, Peer::Unknown, true), (9, Peer::User(9), false), (10, Peer::Super(99), true)] {
+            add(id, p, allows);
+        }
+        m.order_stale = true;
+        m.people = HashMap::from([(1, true), (2, false), (777_000, true), (9, true)]);
+        let seat = |may, channel, public| Seat { may, channel, public, ..Default::default() };
+        m.seats = HashMap::from([(Peer::Basic(3), seat(May::Member, false, false)), (Peer::Super(4), seat(May::Member, false, false)), (Peer::Super(5), seat(May::Yes, true, false)), (Peer::Super(6), seat(May::Yes, true, true))]);
+        assert_eq!(m.rooms().iter().map(|r| r.chat.id).filter(|i| *i != crate::shelf::saved()).collect::<Vec<_>>(), [5, 3, 1]);
     }
 
     #[test]

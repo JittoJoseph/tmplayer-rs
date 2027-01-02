@@ -43,6 +43,9 @@ the top does that at once. Updates are signed, and one that does not start is ta
 - Plays with [mpv](https://mpv.io): hardware decoding, HDR tone mapping, ASS subtitles, several sound tracks.
 - Keeps streamed videos up to a limit (2 GB to start with) and deletes the oldest past it.
 - Saves a video to a folder of yours when you ask: right-click it, or More while it plays.
+- Sends videos to another chat of yours when you ask: whole chats or single titles, each once and in
+  the resolution you choose. Videos that are there already are left out, and so are those whose chat
+  does not allow forwarding. It goes at the speed Telegram allows, and goes on after a restart.
 - Plays on a television in your network that knows DLNA. The system asks once whether TMPlayer may be
   reached from the network; without that the television cannot fetch the video.
 - Finds subtitles at OpenSubtitles, with a free key of your own.

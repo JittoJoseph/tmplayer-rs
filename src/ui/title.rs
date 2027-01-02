@@ -59,6 +59,10 @@ impl Screens {
             self.list_or_not(&t);
         }
         bx += 60.0;
+        if disc(ui, pos2(bx, by + 24.0), 48.0, icon::SEND, "Send", false, keys).clicked() {
+            self.send_title(&t);
+        }
+        bx += 60.0;
         let seen = self.watched(&next.video).1 || t.finished(&self.core.store.get());
         let more = disc(ui, pos2(bx, by + 24.0), 48.0, icon::MORE, "More", false, keys);
         parts::menu(&more, 268.0, |ui| {
