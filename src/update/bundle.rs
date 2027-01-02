@@ -119,8 +119,8 @@ pub fn prepare(place: &Place, source: &Source, bytes: &[u8], list: &List, mut pa
 mod tests {
     use super::super::{hex, KEY};
     use super::*;
-    use ring::digest::{digest, SHA256};
-    use ring::signature::{Ed25519KeyPair, KeyPair};
+    use aws_lc_rs::digest::{digest, SHA256};
+    use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
     use serde_json::{json, Value};
 
     struct Test {

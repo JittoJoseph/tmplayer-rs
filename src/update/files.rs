@@ -147,8 +147,8 @@ fn unpack(zip: &Path, to: &Path) -> Result<(), String> {
 mod tests {
     use super::super::{hex, KEY};
     use super::*;
-    use ring::digest::SHA256;
-    use ring::signature::{Ed25519KeyPair, KeyPair};
+    use aws_lc_rs::digest::SHA256;
+    use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
     use serde_json::json;
 
     struct Test {
@@ -166,7 +166,7 @@ mod tests {
     }
 
     fn entry(name: &str, b: &[u8]) -> serde_json::Value {
-        json!({"path": name, "size": b.len(), "sha256": hex(ring::digest::digest(&SHA256, b).as_ref())})
+        json!({"path": name, "size": b.len(), "sha256": hex(aws_lc_rs::digest::digest(&SHA256, b).as_ref())})
     }
 
     impl Test {

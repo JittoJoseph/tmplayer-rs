@@ -16,6 +16,9 @@ permissions:
 env:
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 5
+  # The slow last touch over the whole program is for what people get.
+  CARGO_PROFILE_RELEASE_LTO: ${{ inputs.release && 'thin' || 'off' }}
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ inputs.release && '4' || '16' }}
   # The same for every cargo command, or it would all be built a second time.
   MACOSX_DEPLOYMENT_TARGET: '26.0'
   # The key pair becomes part of the program, as in every Telegram app.

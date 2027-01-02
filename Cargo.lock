@@ -2175,6 +2175,7 @@ dependencies = [
 name = "tmplayer"
 version = "0.8.0"
 dependencies = [
+ "aws-lc-rs",
  "crossbeam-channel",
  "egui",
  "egui-winit",
@@ -2194,7 +2195,6 @@ dependencies = [
  "qrcode",
  "regex",
  "rfd",
- "ring",
  "serde",
  "serde_json",
  "ureq",

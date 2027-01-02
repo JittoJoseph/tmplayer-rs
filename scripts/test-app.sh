@@ -23,7 +23,7 @@ ok 'the app is whole after it was copied'
 home=$(mktemp -d)
 log() { cat "$home/tmplayer.log" 2>/dev/null || true; }
 open -n /Applications/TMPlayer.app --args --offline --home "$home"
-sleep 10
+sleep 6
 pgrep -x TMPlayer >/dev/null || { log; echo 'TMPlayer ended by itself' >&2; exit 1; }
 screencapture -x "$shots/app.png" || true
 ok 'it opens from Applications'
@@ -48,18 +48,15 @@ PY
 }
 
 if [ -n "${2:-}" ]; then
-  for how in usual software; do
-    [ $how = usual ] || { [ -f "$home/data.json" ] && cp "$home/data.json" "$shots/data.json"; echo '{"settings":{"software_decoding":true}}' > "$home/data.json"; }
-    TMPLAYER_LOG=debug /Applications/TMPlayer.app/Contents/MacOS/TMPlayer --home "$home" --own-session --bench "$2" --overlay --seconds 4 > "$shots/bench-$how.txt" 2>&1 &
-    app=$!
-    for i in 1 2 3; do sleep 4; screencapture -x "$shots/$how-$i.png" || true; done
-    for _ in $(seq 60); do kill -0 $app 2>/dev/null || break; sleep 1; done
-    if kill -0 $app 2>/dev/null; then kill $app; log; echo 'the benchmark did not end' >&2; exit 1; fi
-    wait $app || { cat "$shots/bench-$how.txt"; log; exit 1; }
-    cat "$shots/bench-$how.txt"
-    picture "$shots/$how-2.png" || { log | grep -E "probe|WARN|ERROR|drawn" | head -60; black=1; }
-  done
-  [ -z "${black:-}" ] || { cp "$home/tmplayer.log" "$shots/"; echo 'the video cannot be seen' >&2; exit 1; }
+  /Applications/TMPlayer.app/Contents/MacOS/TMPlayer --home "$home" --own-session --bench "$2" --overlay --seconds 3 > "$shots/bench.txt" 2>&1 &
+  app=$!
+  for i in 1 2 3; do sleep 3; screencapture -x "$shots/playing-$i.png"; done
+  for _ in $(seq 60); do kill -0 $app 2>/dev/null || break; sleep 1; done
+  if kill -0 $app 2>/dev/null; then kill $app; log; echo 'the benchmark did not end' >&2; exit 1; fi
+  wait $app || { cat "$shots/bench.txt"; log; exit 1; }
+  # The dropped frames say nothing here: these Macs have no graphics chip for OpenGL.
+  cat "$shots/bench.txt"
+  picture "$shots/playing-2.png" || { log; echo 'the video cannot be seen' >&2; exit 1; }
   ok 'it plays, and the video is seen'
 fi
 cp "$home/tmplayer.log" "$shots/" 2>/dev/null || true

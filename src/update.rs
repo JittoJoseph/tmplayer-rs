@@ -17,8 +17,8 @@ use std::time::Duration;
 
 use crossbeam_channel::{Receiver, Sender};
 use parking_lot::Mutex;
-use ring::digest::{Context, SHA256};
-use ring::signature::{UnparsedPublicKey, ED25519};
+use aws_lc_rs::digest::{Context, SHA256};
+use aws_lc_rs::signature::{UnparsedPublicKey, ED25519};
 use serde::Deserialize;
 
 use crate::web::{Answer, Web};
