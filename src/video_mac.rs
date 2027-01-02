@@ -374,6 +374,22 @@ impl Painter {
         // The compositor shows what is in the surface, finished or not: after glFlush alone it was
         // black where the processor does the drawing. This thread has nothing else to do but wait.
         unsafe { glFinish() };
+        if log::log_enabled!(log::Level::Debug) {
+            let mut seen = std::collections::HashSet::new();
+            unsafe {
+                let l = s.surface.lock(objc2_io_surface::IOSurfaceLockOptions::ReadOnly, std::ptr::null_mut());
+                let (base, row) = (s.surface.base_address().as_ptr() as *const u8, s.surface.bytes_per_row());
+                for y in (size.1 as usize * 3 / 10..size.1 as usize * 7 / 10).step_by(7) {
+                    for x in (size.0 as usize * 3 / 10..size.0 as usize * 7 / 10).step_by(7) {
+                        let px = std::slice::from_raw_parts(base.add(y * row + x * 4), 4);
+                        seen.insert([px[0] >> 5, px[1] >> 5, px[2] >> 5, px[3] >> 5]);
+                    }
+                }
+                s.surface.unlock(objc2_io_surface::IOSurfaceLockOptions::ReadOnly, std::ptr::null_mut());
+                let b = layer.frame();
+                log::debug!("probe {size:?} surface {i} of {} colours {} lock {l} layer {}x{} at {},{} hidden {} opacity {} super {:?}", self.surfaces.len(), seen.len(), b.size.width, b.size.height, b.origin.x, b.origin.y, layer.isHidden(), layer.opacity(), layer.superlayer().map(|l| (l.frame().size.width, l.sublayers().map(|s| s.count()))));
+            }
+        }
         let object: &AnyObject = unsafe { &*(s.at() as *const AnyObject) };
         at_once(|| unsafe { layer.setContents(Some(object)) });
         // This thread has no event loop that would send it on its way.
