@@ -1,16 +1,4 @@
 //! The window's picture, as two layers Windows itself puts together.
-//!
-//! ```text
-//!   window (no redirection bitmap)
-//!     root visual
-//!       video visual  <- mpv's own swap chain, filled by mpv's render thread
-//!       ui visual     <- our swap chain, premultiplied alpha, filled by the UI thread
-//! ```
-//!
-//! A video frame goes decoder -> mpv's swap chain -> screen without ever leaving the GPU and
-//! without this process's UI thread taking part. A slow UI frame cannot drop a video frame, and a
-//! bigger screen costs only the scaling pass mpv runs on the GPU. When nothing of the UI shows, its
-//! layer is taken out of the tree, so Windows can hand the video straight to the display.
 
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -32,7 +20,6 @@ use winit::window::Window;
 
 use crate::mpv::Mpv;
 
-/// How mpv hands over its picture, a swap chain of its own, and decodes it.
 pub const MPV_OPTIONS: &[(&str, &str)] = &[("vo", "gpu-next"), ("gpu-api", "d3d11"), ("gpu-context", "d3d11"), ("d3d11-output-mode", "composition"), ("force-window", "yes")];
 pub const HWDEC: &str = "d3d11va,auto-safe";
 
@@ -177,7 +164,6 @@ impl Gfx {
         vec![("d3d11-composition-size", self.size_text())]
     }
 
-    /// mpv draws by itself.
     pub fn connect(&mut self, _: &Mpv) -> std::result::Result<(), String> {
         Ok(())
     }
@@ -192,7 +178,6 @@ impl Gfx {
 
     pub fn on_screen(&mut self, _: &MonitorHandle) {}
 
-    /// Windows does not say so, and leaves out what nobody sees by itself.
     pub fn hidden(&mut self, _: bool) {}
 
     fn new(hwnd: isize, width: u32, height: u32) -> Result<Gfx> {
@@ -358,7 +343,6 @@ impl Gfx {
         self.fit_video()
     }
 
-    /// The size mpv's swap chain has now.
     pub fn video_size(&self) -> Option<(u32, u32)> {
         let d = unsafe { self.video_swap.as_ref()?.GetDesc1().ok()? };
         Some((d.Width, d.Height))
@@ -379,7 +363,6 @@ impl Gfx {
         }
     }
 
-    /// Whether the UI layer is in the tree at all.
     pub fn show_ui(&mut self, shown: bool) -> Result<()> {
         if shown == self.ui_shown {
             return Ok(());
@@ -414,7 +397,6 @@ impl Gfx {
         unsafe { self.swap.Present(1, DXGI_PRESENT(0)).ok() }
     }
 
-    /// Takes in what [`Gfx::paint`] would have, for a frame nobody will see.
     pub fn keep_textures(&mut self, delta: &TexturesDelta) -> Result<()> {
         for (id, images) in &delta.set {
             for image in images {

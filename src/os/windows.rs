@@ -20,17 +20,14 @@ use winit::window::{Icon, Window, WindowAttributes};
 
 pub use libloading::os::windows::Library;
 
-/// What Telegram is told.
 pub const SYSTEM: &str = "Windows";
 pub const MPV: &str = "libmpv-2.dll";
 pub const TDLIB: &str = "tdjson.dll";
 
-/// Opens a library by full path, looking for what it needs beside it and not in the PATH.
 pub fn load_library(path: &Path) -> Result<Library, String> {
     unsafe { Library::load_with_flags(path, LOAD_WITH_ALTERED_SEARCH_PATH) }.map_err(|e| format!("{} could not be loaded: {e}", path.display()))
 }
 
-/// Where an installed copy has its libraries.
 pub fn natives(exe: &Path) -> Option<PathBuf> {
     Some(exe.parent()?.join("natives"))
 }
@@ -39,17 +36,14 @@ fn folder(variable: &str) -> PathBuf {
     std::env::var_os(variable).unwrap_or_default().into()
 }
 
-/// Settings, history and the session.
 pub fn home() -> PathBuf {
     folder("LOCALAPPDATA").join("TMPlayer-rs")
 }
 
-/// What may be fetched again. On Windows that is in [`home`] with the rest.
 pub fn cache() -> PathBuf {
     home().join("cache")
 }
 
-/// The other TMPlayer's folder, the one its files are in, and where else its settings may be.
 pub fn other_app() -> (PathBuf, PathBuf, PathBuf) {
     let old = folder("LOCALAPPDATA").join("TMPlayer");
     let cache = old.join("Cache").join("cache");
@@ -64,7 +58,6 @@ pub fn read_at(file: &File, buf: &mut [u8], at: u64) -> io::Result<usize> {
     std::os::windows::fs::FileExt::seek_read(file, buf, at)
 }
 
-/// A sharing or lock violation: another program has the file.
 pub fn is_held(e: &io::Error) -> bool {
     matches!(e.raw_os_error(), Some(32 | 33))
 }
@@ -73,7 +66,6 @@ pub fn keep_screen_on(on: bool) {
     unsafe { SetThreadExecutionState(if on { ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED } else { ES_CONTINUOUS }) };
 }
 
-/// Shows a folder, or a file in its folder, in Explorer.
 pub fn reveal(path: &Path, select: bool) {
     use std::os::windows::process::CommandExt;
     let mut c = std::process::Command::new("explorer.exe");
@@ -88,7 +80,6 @@ pub fn reveal(path: &Path, select: bool) {
     }
 }
 
-/// The processor time this program has had, for the benchmark.
 pub fn cpu_seconds() -> f64 {
     let (mut a, mut b, mut k, mut u) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
     let s = |f: FILETIME| (((f.dwHighDateTime as u64) << 32) | f.dwLowDateTime as u64) as f64 / 1e7;
@@ -96,22 +87,16 @@ pub fn cpu_seconds() -> f64 {
     s(k) + s(u)
 }
 
-// The window.
-
-/// Whether the app draws the window's buttons and its edges to pull at.
 pub const OWN_FRAME: bool = true;
 
-/// Whether going back from a video ends fullscreen too. Here that takes no time.
 pub const VIDEO_LEAVES_FULL: bool = true;
 
-/// Whether the window is fullscreen or about to be.
 static FULL: AtomicBool = AtomicBool::new(false);
 
 pub fn going_full(full: bool) {
     FULL.store(full, Ordering::Relaxed);
 }
 
-/// The artwork goes up to the edge. Windows still does its shadow, corners and snapping.
 pub fn frame(look: WindowAttributes, aside: bool) -> WindowAttributes {
     look.with_window_icon(Icon::from_resource(1, None).ok())
         .with_decorations(false)
@@ -122,19 +107,16 @@ pub fn frame(look: WindowAttributes, aside: bool) -> WindowAttributes {
 }
 
 pub fn framed(window: &Window) {
-    // A line in any colour would stand out against the artwork.
     window.set_border_color(None);
     whole_when_full(window);
 }
 
-/// Whether "Animation effects" is off in Windows' settings.
 pub fn calm() -> bool {
     let mut on = 1i32;
     let asked = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some((&raw mut on).cast()), Default::default()) };
     asked.is_ok() && on == 0
 }
 
-/// The app's own, drawn with the rest of the UI.
 pub fn show_buttons(_: &Window, _: bool) {}
 
 /// A maximised window that goes fullscreen still counts as maximised, and winit then leaves the
@@ -154,18 +136,14 @@ fn whole_when_full(window: &Window) {
     }
 }
 
-// Setup.
-
 /// Where Setup wrote itself down. The number is its AppId, in packaging/windows/setup.iss.
 const INSTALLED: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{7B0D2C57-5A0E-4C0B-9B1E-2F6C41D7A3E8}_is1");
 
-/// Says that TMPlayer is open, to an uninstaller that asks. Windows forgets it when the program ends.
 pub fn say_open() {
     // Kept on purpose: it is to last as long as the program.
     let _ = unsafe { CreateMutexW(None, false, w!("TMPlayer-rs-is-open")) };
 }
 
-/// After an update: tells Windows' list of apps which version this is now, if Setup put this copy here.
 pub fn say_version(root: &Path, version: &str) {
     let mut text = [0u16; 1024];
     let mut size = size_of_val(&text) as u32;
@@ -181,19 +159,15 @@ pub fn say_version(root: &Path, version: &str) {
     }
 }
 
-// Fonts.
-
 pub fn fonts() -> PathBuf {
     PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into())).join("Fonts")
 }
 
 pub const TEXT_FONT: &str = "segoeui.ttf";
 pub const ICON_FONTS: &[&str] = &["SegoeIcons.ttf", "segmdl2.ttf"];
-/// By a name of ours, for what the first font lacks.
 pub const OTHER_FONTS: &[(&str, &str)] =
     &[("indic", "Nirmala.ttc"), ("indic2", "Nirmala.ttf"), ("cjk", "msyh.ttc"), ("korean", "malgun.ttf"), ("emoji", "seguiemj.ttf"), ("symbols", "seguisym.ttf")];
 
-/// The keys for playing and pausing, which are not followed here.
 pub struct Media;
 
 impl Media {

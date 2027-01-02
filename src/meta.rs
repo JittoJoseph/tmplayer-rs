@@ -1,7 +1,4 @@
 //! Posters, pictures and descriptions from TMDB for the titles the file names give.
-//!
-//! What was found is kept on the disk for weeks, so a title is asked about once. Only the cleaned
-//! title and year, or TMDB's own number, leave this PC.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -16,7 +13,6 @@ use crate::names::{alike, squash, Name};
 use crate::store::now;
 use crate::web::{escape, Answer, Web};
 
-/// TMPlayer's own open route to TMDB, used when this build and Settings have no key.
 const ROUTE: &str = "https://web.tmplayer.org/tmdb/raw/3/";
 const DIRECT: &str = "https://api.themoviedb.org/3/";
 const PICTURES: &str = "https://image.tmdb.org/t/p/";
@@ -24,7 +20,6 @@ const DAY: u64 = 86_400;
 const FOUND_FOR: u64 = 45 * DAY;
 const MISSED_FOR: u64 = 5 * DAY;
 const MOST: u64 = 4 * 1024 * 1024;
-/// Calls start this far apart, whoever makes them.
 const APART: Duration = Duration::from_millis(60);
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -42,7 +37,6 @@ pub struct Work {
     pub rating: f32,
     pub popularity: f32,
     pub votes: u32,
-    /// Of the original, as a code. Every work at TMDB has one.
     pub language: String,
 }
 
@@ -59,7 +53,6 @@ pub struct Person {
 pub struct Details {
     pub work: Work,
     pub logo: String,
-    /// Width over height.
     pub logo_shape: f32,
     pub tagline: String,
     pub minutes: u32,
@@ -109,7 +102,6 @@ enum Slot {
 #[derive(Default)]
 struct Queue {
     slots: HashMap<Ask, Slot>,
-    /// The newest wish is served first: it is what the viewer looks at now.
     todo: Vec<Ask>,
     next: Option<Instant>,
     key: String,
@@ -124,7 +116,6 @@ struct Inner {
     wake: Box<dyn Fn() + Send + Sync>,
 }
 
-/// What is known, which may be that nothing is, or that it is not known yet.
 pub enum Look<T> {
     Waiting,
     Here(T),
@@ -153,14 +144,12 @@ fn text(v: &Value, k: &str) -> String {
     v[k].as_str().unwrap_or("").trim().into()
 }
 
-/// A picture's own name at TMDB, or nothing when it is not one.
 fn picture(v: &Value, k: &str) -> String {
     let p = v[k].as_str().unwrap_or("").trim_start_matches('/');
     let good = p.len() < 80 && p.contains('.') && !p.contains("..") && p.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c));
     if good { p.into() } else { String::new() }
 }
 
-/// Where a picture is. `size` is one of TMDB's own: w342, w780, w1280, original and so on.
 pub fn address(picture: &str, size: &str) -> String {
     format!("{PICTURES}{size}/{picture}")
 }
@@ -202,13 +191,11 @@ fn work(v: &Value, show: bool) -> Option<Work> {
     .filter(|w| !w.title.is_empty())
 }
 
-/// How well a work fits what the file name says; `None` when it is another one.
 fn fit(w: &Work, title: &str, year: Option<i32>) -> Option<f32> {
     let wanted = squash(title);
     let mut best = 0f32;
     for t in [&w.title, &w.original] {
         best = best.max(alike(&squash(t), &wanted));
-        // "Harbour: The First Winter" goes by "Harbour" in many a file name.
         if let Some((head, _)) = t.split_once(':') {
             if squash(head) == wanted {
                 best = best.max(0.9);
@@ -219,11 +206,9 @@ fn fit(w: &Work, title: &str, year: Option<i32>) -> Option<f32> {
         return None;
     }
     let off = match (year, w.year) {
-        // A later season carries its own year, never one before the show began.
         (Some(y), Some(have)) if w.show => if y + 1 >= have { 0 } else { return None },
         (Some(y), Some(have)) => (y - have).abs(),
         (Some(_), None) => 1,
-        // With a title alone, only the same one will do.
         (None, _) if best < 0.97 => return None,
         (None, _) => 0,
     };
@@ -242,7 +227,6 @@ fn choose(v: &Value, title: &str, year: Option<i32>, show: bool) -> Option<Work>
 fn details(v: &Value, show: bool) -> Option<Details> {
     let work = work(v, show)?;
     let logos = v["images"]["logos"].as_array().map(Vec::as_slice).unwrap_or(&[]);
-    // English first, then one without words; an SVG cannot be drawn.
     let logo = ["en", ""]
         .iter()
         .find_map(|l| logos.iter().find(|i| i["iso_639_1"].as_str().unwrap_or("") == *l && i["file_path"].as_str().is_some_and(|p| p.ends_with(".png"))));
@@ -322,7 +306,6 @@ impl Meta {
         Meta(inner)
     }
 
-    /// The viewer's own TMDB key, or nothing.
     pub fn set_key(&self, key: &str) {
         self.0.state.lock().key = key.trim().into();
     }
@@ -332,7 +315,6 @@ impl Meta {
         match s.slots.get(&ask) {
             Some(Slot::Here(k)) => return Look::Here(k.clone()),
             Some(Slot::Waiting) => {
-                // Still on screen, so still wanted before what has scrolled by.
                 if let Some(i) = s.todo.iter().position(|a| *a == ask).filter(|i| *i + 24 < s.todo.len()) {
                     let a = s.todo.remove(i);
                     s.todo.push(a);
@@ -349,7 +331,6 @@ impl Meta {
         Look::Waiting
     }
 
-    /// The work a file name means.
     pub fn work(&self, n: &Name) -> Look<Arc<Work>> {
         if !n.known {
             return Look::Nothing;
@@ -405,7 +386,6 @@ impl Inner {
                         }
                         Slot::Here(kept.what)
                     }
-                    // An old answer is better than none.
                     Err(wait) => old.map_or_else(|| Slot::Failed(Instant::now() + Duration::from_secs(wait)), |o| Slot::Here(o.0)),
                 },
             };
@@ -414,19 +394,15 @@ impl Inner {
         }
     }
 
-    /// What the disk has, and whether it is still good.
     fn kept(&self, path: &std::path::Path) -> Option<(Known, bool)> {
         let k: Kept = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
         let long = if matches!(k.what, Known::Work(None) | Known::Details(None)) { MISSED_FOR } else { FOUND_FOR };
-        // A season still running gains episodes.
         let long = if matches!(k.what, Known::Season(_)) { 3 * DAY } else { long };
-        // Written before languages were kept.
         let short = matches!(&k.what, Known::Work(Some(w)) if w.language.is_empty());
         let good = !short && now() < k.at.saturating_add(long);
         Some((k.what, good))
     }
 
-    /// One TMDB answer, in turn with the other calls.
     fn call(&self, path: &str, query: &str) -> Result<Option<Value>, u64> {
         let (key, wait) = {
             let mut s = self.state.lock();
@@ -537,7 +513,6 @@ mod tests {
         }
     }
 
-    /// Asks the real server about a title everyone may look up.
     #[test]
     #[ignore = "uses the network"]
     fn the_real_server_answers() {

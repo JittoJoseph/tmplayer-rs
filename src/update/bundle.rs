@@ -1,5 +1,4 @@
-//! macOS: `TMPlayer.app`, which is replaced whole. Its signature covers everything in it, so there
-//! is no changing a part. A release has it as a zip, beside the disk image that people download.
+//! macOS: `TMPlayer.app`, which is replaced whole.
 
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
@@ -10,7 +9,6 @@ use super::{clear, copy, newer, read, rename, List, Place, Source, NOT_INSTALLED
 pub const LIST: &str = "update-macos-arm64.json";
 const APP: &str = "TMPlayer.app";
 
-/// The package is the one file there is.
 pub fn sensible(list: &List) -> bool {
     list.files.is_empty() && list.zip.path.ends_with(".zip")
 }
@@ -20,13 +18,11 @@ fn run(program: &str, args: &[&str], path: &[&Path]) -> bool {
     r.is_ok_and(|s| s.success())
 }
 
-/// Whether an app is whole: nothing in it missing or changed since it was signed.
 fn whole(app: &Path) -> bool {
     app.join("Contents/MacOS/TMPlayer").is_file() && run("/usr/bin/codesign", &["--verify", "--deep", "--strict"], &[app])
 }
 
 impl Place {
-    /// Or why this copy does not update itself.
     pub fn here() -> Result<Place, &'static str> {
         let exe = std::env::current_exe().unwrap_or_default();
         let root = exe.ancestors().nth(3).unwrap_or(Path::new(""));
@@ -41,19 +37,16 @@ impl Place {
         Ok(Place::at(root))
     }
 
-    /// Beside the app, so that it can be moved in one go. Gone when there is nothing in it.
     fn at(root: &Path) -> Place {
         Place { root: root.into(), work: root.with_file_name(".TMPlayer-rs-update") }
     }
 
-    /// The list of the version that is ready, with the app there and whole.
     pub fn waiting(&self, key: &str, now: &str) -> Option<(Vec<u8>, List)> {
         let bytes = fs::read(self.work("ready.json")).ok()?;
         let list = read(&bytes, key).ok().filter(|l| newer(&l.version, now))?;
         whole(&self.work("new").join(APP)).then_some((bytes, list))
     }
 
-    /// Puts the version that is ready in place. Says which, or that there is none.
     pub fn install(&self, key: &str, now: &str) -> Result<Option<String>, String> {
         if !self.work("ready.json").exists() {
             return Ok(None);
@@ -94,7 +87,6 @@ impl Place {
     }
 }
 
-/// Fetches the package, and keeps the app in it when it is whole.
 pub fn prepare(place: &Place, source: &Source, bytes: &[u8], list: &List, mut part: impl FnMut(f32)) -> Result<bool, String> {
     let new = place.work("new");
     let _ = fs::remove_file(place.work("ready.json"));
@@ -137,7 +129,6 @@ mod tests {
         }
     }
 
-    /// A signed app that says what it is in a file.
     fn app(at: &Path, says: &str) {
         fs::create_dir_all(at.join("Contents/MacOS")).unwrap();
         fs::create_dir_all(at.join("Contents/Resources")).unwrap();
@@ -152,7 +143,6 @@ mod tests {
     }
 
     impl Test {
-        /// Version 1.0.0, installed.
         fn new(name: &str) -> Test {
             let d = std::env::temp_dir().join(format!("tmplayer-update-{name}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&d);
@@ -202,7 +192,6 @@ mod tests {
         for (version, path) in [("new", "p.zip"), ("1.1.0", "../p.zip"), ("1.1.0", "a/p.zip"), ("1.1.0", ".zip"), ("1.1.0", "p.dmg")] {
             assert!(read(&t.sign(&json!({"version": version, "zip": e(path)})), &t.public).is_err(), "{version} {path}");
         }
-        // Windows' list, with files in it, is not for a Mac.
         assert!(read(&t.sign(&json!({"version": "1.1.0", "zip": e("p.zip"), "files": [e("TMPlayer.exe")]})), &t.public).is_err());
     }
 
@@ -231,12 +220,10 @@ mod tests {
         fs::write(&zip, [&good[..], b"more"].concat()).unwrap();
         assert!(t.prepare(&r).is_err());
         assert_eq!(t.place.install(&t.public, "1.0.0"), Ok(None));
-        // Changed on this Mac, after it was fetched.
         fs::write(&zip, &good).unwrap();
         assert_eq!(t.prepare(&r), Ok(true));
         fs::write(t.place.work("new").join(APP).join("Contents/Resources/says"), "Y").unwrap();
         assert_eq!(t.place.install(&t.public, "1.0.0"), Ok(None));
-        // An older one never replaces a newer one.
         assert_eq!(t.prepare(&r), Ok(true));
         assert_eq!(t.place.install(&t.public, "1.1.0"), Ok(None));
         assert_eq!(t.says(), "1");

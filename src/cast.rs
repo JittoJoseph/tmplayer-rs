@@ -1,8 +1,4 @@
 //! Plays a video on a television in the house, by DLNA, which most of them know.
-//!
-//! The television fetches the video from a small server here, which reads it from Telegram as it
-//! goes, as the player does. Only that one device is answered, and only at an address that cannot
-//! be guessed. What a device says about itself is not trusted: it may only point at itself.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
@@ -25,7 +21,6 @@ pub struct Device {
     ip: Ipv4Addr,
 }
 
-/// What there is to show.
 pub struct Show {
     pub hub: Arc<Hub>,
     pub file: i32,
@@ -33,7 +28,6 @@ pub struct Show {
     pub seconds: i64,
     pub title: String,
     pub file_name: String,
-    /// Where to start, in seconds.
     pub from: f64,
 }
 
@@ -42,7 +36,6 @@ pub struct Now {
     pub time: f64,
     pub duration: f64,
     pub playing: bool,
-    /// The television has begun.
     pub begun: bool,
     pub over: bool,
     pub error: Option<String>,
@@ -54,7 +47,6 @@ enum Order {
     Seek(f64),
 }
 
-/// A video playing elsewhere. Dropping it stops that.
 pub struct Session {
     pub device: String,
     now: Arc<Mutex<Now>>,
@@ -111,7 +103,6 @@ fn conduct(d: &Device, server: &Server, show: &Show, todo: &Receiver<Order>, now
             Ok(Order::Play) => drop(order(&web, d, "Play", "<Speed>1</Speed>")?),
             Ok(Order::Pause) => drop(order(&web, d, "Pause", "")?),
             Ok(Order::Seek(mut to)) => {
-                // Only the last of several counts, as when the bar is dragged.
                 while let Ok(Order::Seek(t)) = todo.try_recv() {
                     to = t;
                 }
@@ -175,7 +166,6 @@ fn seek(web: &Web, d: &Device, to: f64) -> Result<String, String> {
     order(web, d, "Seek", &format!("<Unit>REL_TIME</Unit><Target>{:02}:{:02}:{:02}</Target>", s / 3600, s / 60 % 60, s % 60))
 }
 
-/// Tells the device something, and returns its answer.
 fn order(web: &Web, d: &Device, what: &str, with: &str) -> Result<String, String> {
     let body = format!(
         "<?xml version=\"1.0\" encoding=\"utf-8\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:{what} xmlns:u=\"{SERVICE}\"><InstanceID>0</InstanceID>{with}</u:{what}></s:Body></s:Envelope>"
@@ -191,9 +181,6 @@ fn order(web: &Web, d: &Device, what: &str, with: &str) -> Result<String, String
     Err(if why.is_empty() { format!("The television refused ({}).", r.code) } else { format!("The television says: {why}") })
 }
 
-// Finding them.
-
-/// The televisions that answer within a few seconds.
 pub fn find() -> Vec<Device> {
     let Ok(s) = UdpSocket::bind((here(Ipv4Addr::new(239, 255, 255, 250)).unwrap_or(Ipv4Addr::UNSPECIFIED), 0)) else { return vec![] };
     let _ = s.set_read_timeout(Some(Duration::from_millis(250)));
@@ -203,7 +190,6 @@ pub fn find() -> Vec<Device> {
     let (mut asked, mut seen, mut out) = (0, vec![], vec![]);
     let web = Web::near();
     while begun.elapsed() < Duration::from_millis(3500) {
-        // Said three times, since any one of them may be lost.
         if asked < 3 && begun.elapsed() > Duration::from_millis(400 * asked) {
             asked += 1;
             let _ = s.send_to(ask.as_bytes(), "239.255.255.250:1900");
@@ -224,7 +210,6 @@ pub fn find() -> Vec<Device> {
     out
 }
 
-/// This computer's own address on the way to another.
 fn here(to: Ipv4Addr) -> Option<Ipv4Addr> {
     let s = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
     s.connect((to, 9)).ok()?;
@@ -260,7 +245,6 @@ fn describe(xml: &str, at: &str, ip: Ipv4Addr) -> Option<Device> {
     Some(Device { name: if name.trim().is_empty() { ip.to_string() } else { name }, control, ip })
 }
 
-/// What stands in the first `<name>` or `<x:name>`.
 fn tag(xml: &str, name: &str) -> Option<String> {
     let mut rest = xml;
     while let Some(i) = rest.find('<') {
@@ -284,7 +268,6 @@ fn unescape(s: &str) -> String {
     s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
 }
 
-/// "1:02:03.5" in seconds.
 fn seconds(t: &str) -> Option<f64> {
     let mut all = 0.0;
     let parts: Vec<&str> = t.trim().split(':').collect();
@@ -307,8 +290,6 @@ fn kind(file: &str) -> &'static str {
         _ => "video/mp4",
     }
 }
-
-// The server.
 
 struct Server {
     address: String,
@@ -333,7 +314,6 @@ impl Server {
         let ip = here(to).ok_or("This computer is not on a network.")?;
         let listener = TcpListener::bind((ip, 0)).map_err(|e| e.to_string())?;
         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-        // Two hashers, each with keys of its own from the system's randomness.
         use std::hash::{BuildHasher, RandomState};
         let secret = format!("{:016x}{:016x}", RandomState::new().hash_one(port), RandomState::new().hash_one(Instant::now()));
         let end = show.file_name.rsplit_once('.').map(|e| e.1).filter(|e| e.len() < 5 && e.chars().all(|c| c.is_ascii_alphanumeric())).unwrap_or("mp4");
@@ -379,7 +359,6 @@ impl Drop for Server {
         for s in self.inner.streams.lock().iter().filter_map(Weak::upgrade) {
             s.cancel();
         }
-        // One last knock, so the one who waits at the door sees that it is over.
         if let Some(a) = self.address.strip_prefix("http://").and_then(|a| a.split('/').next()).and_then(|a| a.parse().ok()) {
             let _ = TcpStream::connect_timeout(&a, Duration::from_millis(300));
         }
@@ -389,7 +368,6 @@ impl Drop for Server {
 impl Serving {
     fn answer(&self, mut c: TcpStream) -> std::io::Result<()> {
         c.set_read_timeout(Some(Duration::from_secs(10)))?;
-        // A paused television stops reading for as long as it likes.
         c.set_write_timeout(Some(Duration::from_secs(3600)))?;
         let mut head = BufReader::new(c.try_clone()?.take(16 * 1024));
         let (mut first, mut line, mut range) = (String::new(), String::new(), None);
@@ -508,7 +486,6 @@ mod tests {
         let _ = std::fs::remove_file(path);
     }
 
-    /// A television of our own: it takes orders, and says where it is.
     #[test]
     fn a_television_plays_jumps_and_ends() {
         let (show, path, _) = show("play");

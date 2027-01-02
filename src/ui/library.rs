@@ -1,9 +1,9 @@
-//! Looking through what there is: every title by kind, the chats, one chat, My List, a search, and the downloads.
+//! Looking through what there is: every title by kind, the chats, one chat, My List, a search, and
+//! the downloads.
 
 use super::*;
 
 impl Screens {
-    /// The name of a page, under the bar, for one that the bar does not name.
     pub(super) fn page_name(&mut self, ui: &Ui, f: &mut Flow, name: &str) {
         f.y = TOP + 34.0;
         let g = words(ui.painter(), name, theme::display(34.0), theme::TEXT, f.inner(), 1);
@@ -18,7 +18,6 @@ impl Screens {
         f.y += h + 20.0;
     }
 
-    /// What stands in the middle of a page with nothing on it, and how something gets there.
     fn blank(&mut self, ui: &Ui, f: &mut Flow, mark: &str, first: &str, second: &str) {
         let p = ui.painter();
         let x = f.screen.center().x;
@@ -38,7 +37,6 @@ impl Screens {
         f.y = y - f.origin.y;
     }
 
-    /// Every title, or those of one kind or language.
     pub(super) fn browse(&mut self, ui: &mut Ui, f: &mut Flow) {
         f.y = TOP + 22.0;
         let all = self.entries();
@@ -58,13 +56,11 @@ impl Screens {
         }
         f.y += 60.0;
         let list = rows::picked(&all, &self.pick);
-        // What another choice brings comes in softly.
         let whole = ui.opacity();
         let (t, _) = parts::arrive(ui, ui.scope_id().with(("picked", self.pick.series, &self.pick.kind, &self.pick.tongue)));
         ui.set_opacity(whole * t);
         self.posters(ui, f, &list, "browse");
         ui.set_opacity(whole);
-        // Further back, as far as is sensible to look everything up.
         let near = f.origin.y + f.y < f.screen.bottom() + 900.0;
         if near && self.far == Far::Enough && self.reach < 3000 {
             self.reach += 500;
@@ -130,7 +126,6 @@ impl Screens {
         resp
     }
 
-    /// What is searched for: what was typed, once the typing rests.
     fn settled(&mut self, ui: &Ui, place: &str) -> String {
         let typed = self.query.trim().to_string();
         if typed != self.asked.0 {
@@ -197,13 +192,11 @@ impl Screens {
         self.cells(ui, f, list.len(), least, |w| w * 1.5, |me, ui, i, r| me.poster(ui, r, &list[i], id));
     }
 
-    /// A feed as posters and as clips, with more of it coming in near its end.
     fn results(&mut self, ui: &mut Ui, f: &mut Flow, key: &FeedKey, empty: &str) {
         let (videos, loading, done, error) = match self.core.model().feed(key) {
             Some(x) => (x.videos().to_vec(), x.loading(), x.done(), x.error.clone()),
             None => (vec![], false, false, None),
         };
-        // A chat that is looked at by itself shows what it has.
         let videos = if matches!(key, FeedKey::Everywhere(_)) { self.from_sources(videos) } else { videos };
         let shelf = self.shelf(key, &videos);
         let both = !shelf.titles.is_empty() && !shelf.clips.is_empty();
@@ -311,7 +304,6 @@ impl Screens {
                 parts::progress(&p, Rect::from_min_size(pos2(x, r.top() + 72.0), vec2(room.max(40.0), 3.0)), x2);
             }
             let y = r.center().y;
-            // What else can be done with it shows with the pointer on it, and where something is amiss.
             if !ui.rect_contains_pointer(r) && d.error.is_none() && !(keys && resp.has_focus()) {
                 if resp.clicked() {
                     self.play(&v, vec![]);

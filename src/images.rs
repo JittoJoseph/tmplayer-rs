@@ -1,5 +1,4 @@
-//! Every picture on screen: thumbnails from Telegram, posters from the web. Asked for when first
-//! seen, decoded off the UI thread, forgotten when long unseen.
+//! Every picture on screen: thumbnails from Telegram, posters from the web.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -40,12 +39,10 @@ struct Slot {
 
 #[derive(Default)]
 struct Queue {
-    /// The newest wish is served first.
     todo: Mutex<(Vec<(String, &'static str)>, bool)>,
     changed: Condvar,
 }
 
-/// The colours of chats without a photo as Telegram Desktop has them, top and foot, in Telegram's order.
 const FACES: [([u8; 3], [u8; 3]); 7] = [
     ([0xff, 0x84, 0x5e], [0xd4, 0x52, 0x46]),
     ([0xfe, 0xbb, 0x5b], [0xf6, 0x81, 0x36]),
@@ -55,7 +52,6 @@ const FACES: [([u8; 3], [u8; 3]); 7] = [
     ([0x5c, 0xaf, 0xfa], [0x40, 0x8a, 0xcf]),
     ([0xff, 0x8a, 0xac], [0xd9, 0x55, 0x74]),
 ];
-/// Saved Messages has this one.
 pub const BLUE: u8 = 5;
 
 pub struct Images {
@@ -68,8 +64,6 @@ pub struct Images {
     faces: [Option<TextureHandle>; FACES.len()],
 }
 
-/// Bytes of pictures handed to the GPU in one frame at most, so a screenful arriving at once
-/// cannot stall it. One always goes.
 const PER_FRAME: usize = 6 << 20;
 const KEPT: usize = 240 << 20;
 const ON_DISK: u64 = 700 << 20;
@@ -91,8 +85,6 @@ fn decode(bytes: &[u8], widest: u32) -> Option<Made> {
     Some(Made { image: ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw()), tint: tint(small.as_raw()) })
 }
 
-/// The colour a picture leaves in the eye: its stronger colours count for more, and it is brought
-/// to one even, dark brightness so a page can be tinted with it.
 fn tint(rgb: &[u8]) -> Color32 {
     let mut sum = [0f32; 3];
     let mut all = 0f32;
@@ -118,7 +110,6 @@ fn hash(s: &str) -> u64 {
     h.finish()
 }
 
-/// Deletes the pictures longest unseen until the folder is small enough.
 fn trim(folder: &Path) {
     let Ok(all) = std::fs::read_dir(folder) else { return };
     let mut files: Vec<(SystemTime, u64, PathBuf)> = all
@@ -226,8 +217,6 @@ impl Images {
         Images { slots: HashMap::new(), work, web, made, frame: 0, shade: None, faces: Default::default() }
     }
 
-    /// Dark at the foot and clear from the middle up, to stretch over a picture with words on it.
-    /// A picture of its own, as only those can have round corners.
     pub fn shade(&mut self, ctx: &Context) -> TextureHandle {
         self.shade
             .get_or_insert_with(|| {
@@ -240,7 +229,6 @@ impl Images {
             .clone()
     }
 
-    /// What a chat without a photo is shown on.
     pub fn face(&mut self, ctx: &Context, colour: u8) -> TextureHandle {
         let n = colour as usize % FACES.len();
         self.faces[n]
@@ -255,7 +243,6 @@ impl Images {
             .clone()
     }
 
-    /// Once a frame, before anything is drawn.
     pub fn begin(&mut self, ctx: &Context, core: &Core) {
         self.frame += 1;
         for (id, path) in core.pictures.1.try_iter() {
@@ -276,7 +263,6 @@ impl Images {
         let weight = |s: &Slot| s.texture.as_ref().map_or(0, |t| t.resolution()[0] * t.resolution()[1] * 4);
         let mut total: usize = self.slots.values().map(weight).sum();
         if total > KEPT {
-            // Only what has a picture: one on its way would be asked for twice.
             let mut old: Vec<(u64, Key, usize)> = self.slots.iter().filter(|(_, s)| s.texture.is_some() && s.used + 2 < self.frame).map(|(k, s)| (s.used, k.clone(), weight(s))).collect();
             old.sort_by_key(|o| o.0);
             for (_, key, n) in old {
@@ -289,7 +275,6 @@ impl Images {
         }
     }
 
-    /// A poster, a backdrop or a face by its name at TMDB, with the colour it leaves in the eye.
     pub fn web(&mut self, name: &str, size: &'static str) -> Option<(TextureHandle, Color32)> {
         if name.is_empty() {
             return None;
@@ -306,7 +291,6 @@ impl Images {
         slot.texture.clone().map(|t| (t, slot.tint))
     }
 
-    /// The best there is now: the picture, or its blurred miniature with `false`.
     pub fn get(&mut self, core: &Arc<Core>, p: &Picture) -> Option<(TextureHandle, bool)> {
         let frame = self.frame;
         if p.file != 0 {

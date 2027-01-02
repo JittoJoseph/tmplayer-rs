@@ -26,7 +26,6 @@ impl Screens {
         let width = (f.inner() * 0.55).clamp(300.0, 720.0);
         let by = f.origin.y + base - 48.0 - 34.0;
         let (mut next, mut place) = t.next(&self.core.store.get());
-        // The copy that was chosen here, over the one that would be.
         let copies = if t.show() { vec![] } else { t.copies() };
         if let Some(c) = self.copies.get(&t.key).and_then(|k| copies.iter().find(|c| c.video.key() == *k)) {
             let (p, finished, _) = self.watched(&c.video);
@@ -107,7 +106,6 @@ impl Screens {
         self.related(ui, f, &t, work.as_deref());
     }
 
-    /// The stage of a title without artwork: its thumbnail, large and dim.
     fn still_scene(&mut self, ui: &mut Ui, f: &Flow, t: &Title, base: f32) {
         let full = Rect::from_min_size(f.origin - vec2(0.0, f.rise), vec2(f.width, base + f.rise.max(0.0)));
         let thumb = t.items.iter().map(|i| &i.video.thumb).find(|t| t.file != 0 || !t.mini.is_empty()).cloned();
@@ -125,7 +123,6 @@ impl Screens {
         let names: Vec<String> = seasons.iter().map(|s| super::episodes::season_name(*s)).collect();
         let now = seasons.iter().position(|s| *s == season).unwrap_or(0);
         let high = if names.len() > 1 {
-            // Its words begin where everything else does.
             let r = parts::selector(ui, "season", f.at(f.gutter - 12.0), &names[now], 19.0, true);
             let list: Vec<&str> = names.iter().map(String::as_str).collect();
             if let Some(i) = parts::choose(ui, &r, &list, now, 8, 190.0) {
@@ -214,7 +211,6 @@ impl Screens {
         f.y += 26.0;
     }
 
-    /// Other titles here that share the most with this one.
     fn related(&mut self, ui: &mut Ui, f: &mut Flow, t: &Title, w: Option<&Work>) {
         let Some(w) = w else { return };
         let mut near: Vec<(f32, Arc<Title>)> = vec![];
@@ -236,14 +232,12 @@ impl Screens {
     }
 }
 
-/// What a copy is called on the button that chooses between them.
 fn copy_name(i: &Item) -> String {
     let quality = i.name.quality.or_else(|| i.video.quality()).unwrap_or("Original");
     let part = i.name.part.map(|n| format!("Part {n}  ")).unwrap_or_default();
     format!("{part}{quality}{}", if i.name.hdr { " HDR" } else { "" })
 }
 
-/// The same with all that tells one from another.
 fn copy_facts(i: &Item) -> String {
     let more = [i.name.source, i.name.sound].into_iter().flatten().map(String::from);
     let spoken = i.name.languages.iter().take(3).map(|l| l.to_string());

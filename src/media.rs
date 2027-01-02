@@ -11,7 +11,6 @@ pub struct Picture {
     /// TDLib's number for the file. Only good until the app closes.
     #[serde(skip)]
     pub file: i32,
-    /// A few hundred bytes of JPEG, base64, shown until the real one is here.
     pub mini: String,
 }
 
@@ -32,7 +31,6 @@ pub struct Video {
     pub file_name: String,
     pub caption: String,
     pub thumb: Picture,
-    /// Its sender does not allow it to be saved.
     pub locked: bool,
 }
 
@@ -48,7 +46,6 @@ fn is_video_file(mime: &str, name: &str) -> bool {
     mime.starts_with("video/") || name.rsplit_once('.').is_some_and(|(_, e)| ENDINGS.contains(&e.to_lowercase().as_str()))
 }
 
-/// A release name as a person would write it: `Some.Show_S01E02.mkv` is `Some Show S01E02`.
 pub fn tidy(name: &str) -> String {
     let stem = match name.rsplit_once('.') {
         Some((s, e)) if ENDINGS.contains(&e.to_lowercase().as_str()) => s,
@@ -77,14 +74,11 @@ impl Video {
         format!("{}_{}", self.chat, self.message)
     }
 
-    /// Whether both are the same file, also when it was sent to two chats.
     pub fn same(&self, other: &Video) -> bool {
         (self.chat, self.message) == (other.chat, other.message) || !self.unique.is_empty() && self.unique == other.unique
     }
 
-    /// The video in a TDLib `message`, or `None` when there is none.
     pub fn from_message(m: &Value) -> Option<Video> {
-        // A message made to vanish after one look is not a video to keep in a list.
         if !m["self_destruct_type"].is_null() {
             return None;
         }
@@ -105,7 +99,6 @@ impl Video {
         let file_name = text(body, "file_name").to_string();
         let first = caption.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
         let named = tidy(&file_name);
-        // Telegram's own recorder names files video.mp4 or by number: the caption says more.
         let telling = named.chars().filter(|c| c.is_alphabetic()).count() > 3 && !named.to_lowercase().starts_with("video");
         let title = match (telling, first.is_empty()) {
             (true, _) => named,
@@ -135,7 +128,6 @@ impl Video {
         })
     }
 
-    /// The TDLib `file` object inside the message this came from.
     pub fn file_in(m: &Value) -> &Value {
         let c = &m["content"];
         if c["@type"] == "messageVideo" { &c["video"]["video"] } else { &c["document"]["document"] }

@@ -1,7 +1,5 @@
 //! The keys for playing and pausing, on the keyboard and on headphones, and the Control Center,
-//! which shows what plays. A Mac sends those keys to the program that says it plays something.
-//!
-//! mpv can do this by itself, but not where it is only a library.
+//! which shows what plays.
 
 use std::ptr::NonNull;
 
@@ -22,7 +20,6 @@ pub struct Media {
     say: Sender<Press>,
     hear: Receiver<Press>,
     wake: std::sync::Arc<dyn Fn() + Send + Sync>,
-    /// The keys are asked for with the first video, and not before.
     asked: bool,
 }
 
@@ -30,19 +27,16 @@ impl Media {
     pub fn new(wake: impl Fn() + Send + Sync + 'static) -> Media {
         let (say, hear) = crossbeam_channel::bounded(16);
         let m = Media { say, hear, wake: std::sync::Arc::new(wake), asked: false };
-        // A lid that is closed would otherwise go on with the video when it is opened again.
         let (say, wake) = (m.say.clone(), m.wake.clone());
         let sleeps = RcBlock::new(move |_: NonNull<NSNotification>| {
             let _ = say.try_send(Press::Pause);
             wake();
         });
         let seen = unsafe { NSWorkspace::sharedWorkspace().notificationCenter().addObserverForName_object_queue_usingBlock(Some(NSWorkspaceWillSleepNotification), None, None, &sleeps) };
-        // For as long as the program runs.
         std::mem::forget(seen);
         m
     }
 
-    /// What was pressed since the last time.
     pub fn pressed(&self) -> Option<Press> {
         let p = self.hear.try_recv().ok()?;
         log::debug!("pressed outside the window: {p:?}");
@@ -57,7 +51,6 @@ impl Media {
             wake();
             MPRemoteCommandHandlerStatus::Success
         });
-        // The center keeps both.
         unsafe { command.addTargetWithHandler(&call) };
     }
 
@@ -88,7 +81,6 @@ impl Media {
         }
     }
 
-    /// Says what plays now, or that nothing does. The clock goes on by itself from there.
     pub fn tell(&mut self, now: Option<&Playing>) {
         if now.is_some() {
             self.ask();

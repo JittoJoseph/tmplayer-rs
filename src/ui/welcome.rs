@@ -1,5 +1,4 @@
-//! The first minutes: signing in to Telegram, and which chats the library is made from. One thing
-//! is asked at a time, in the middle of a wall of posters that stands still.
+//! The first minutes: signing in to Telegram, and which chats the library is made from.
 
 use std::collections::BTreeSet;
 use std::ops::AddAssign;
@@ -9,30 +8,21 @@ use egui::epaint::RectShape;
 use super::*;
 use crate::store::Sources;
 
-/// What is typed in and picked from lies on this, hardly lighter than the black around it.
 const FILL: Color32 = Color32::from_gray(19);
 const SOFT: Color32 = Color32::from_gray(176);
 const FAINT: Color32 = Color32::from_gray(140);
-/// The wall is measured in a window of 1280 by 800, and grows with it.
 const POSTER: Vec2 = vec2(131.4, 197.1);
 const GAP: f32 = 16.0;
 const COLUMNS: usize = 13;
 const ROWS: usize = 8;
 const TILT: f32 = -0.2269;
-/// How far up each column begins.
 const SHIFT: [f32; 8] = [60.0, 190.0, 20.0, 140.0, 90.0, 210.0, 40.0, 160.0];
-/// One chat in the list.
 const ITEM: f32 = 60.0;
-/// How much of the last one in sight is, of a list that goes on.
 const PEEK: f32 = 0.7;
-/// The line to search in, over the list.
 const FIND: f32 = 52.0;
-/// Chats and videos coming in are looked at this often.
 const LOOK: Duration = Duration::from_millis(300);
-/// The chats may still change places for so long, as Telegram sends them.
 const SETTLE: Duration = Duration::from_millis(1500);
 
-/// The wall: popular posters by their names at TMDB, which change for nobody.
 const POSTERS: [&str; 48] = [
     "yQvGrMoipbRoddT0ZR8tPoR7NfX.jpg", "anFx9aTOOYqgS3v7x3R84Kz67ly.jpg", "6izwz7rsy95ARzTR3poZ8H6c5pp.jpg", "9cqNxx0GxF0bflZmeSMuL5tnGzr.jpg",
     "87C0wecB8bHb1PsrKBI4kJiEkgV.jpg", "ljsZTbVsrQSqZgWeep2B1QiDKuh.jpg", "jUo8cNmU400WtZiJss45HNXlQ2e.jpg", "1XS1oqL89opfnbLl8WnZY1O1uJx.jpg",
@@ -61,7 +51,6 @@ enum Step {
     Chats,
 }
 
-/// How the viewer wants to sign in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Way {
     #[default]
@@ -73,30 +62,21 @@ enum Way {
 #[derive(Default)]
 pub struct State {
     step: Step,
-    /// Counts the steps, as each comes in anew.
     nth: u64,
     auth: Auth,
     way: Way,
-    /// Back at the start, though Telegram waits for something further on.
     again: bool,
-    /// A QR code was asked for.
     asked: bool,
-    /// A number was sent, and what Telegram says to it is waited for.
     called: bool,
-    /// The code that was sent last, to clear it when it was wrong.
     sent: String,
-    /// The QR code of a link, drawn this many pixels wide.
     code: Option<(String, usize, egui::TextureHandle)>,
-    /// Only some chats, and not all.
     some: bool,
     picked: BTreeSet<i64>,
     chats: Vec<Chat>,
     looked: Option<Instant>,
-    /// When the first chats were there.
     since: Option<Instant>,
 }
 
-/// Which of them it is time for.
 fn step(auth: &Auth, way: Way, again: bool) -> Step {
     let start = match way {
         Way::Open => Step::Start,
@@ -114,19 +94,14 @@ fn step(auth: &Auth, way: Way, again: bool) -> Step {
     }
 }
 
-/// Which poster is in this column and row.
 fn poster(column: usize, row: usize) -> usize {
     (column % 8 * 6 + (row + column / 8 * 3) % 6) * 19 % POSTERS.len()
 }
 
-/// How much of the list is in sight in so much room: always a part of one chat more, which says that
-/// it goes on.
 fn in_sight(room: f32) -> f32 {
     ((room / ITEM - PEEK + 1e-3).floor().max(1.0) + PEEK) * ITEM
 }
 
-/// The chats as they are shown: those already there keep their places, so none moves from under
-/// the pointer.
 fn in_place(shown: &[Chat], now: Vec<Chat>) -> Vec<Chat> {
     let mut left: HashMap<i64, Chat> = now.iter().map(|c| (c.id, c.clone())).collect();
     let mut all: Vec<Chat> = shown.iter().filter_map(|c| left.remove(&c.id)).collect();
@@ -134,7 +109,6 @@ fn in_place(shown: &[Chat], now: Vec<Chat>) -> Vec<Chat> {
     all
 }
 
-/// Where the next thing goes, in the middle of the window, and how large everything is.
 #[derive(Clone, Copy)]
 struct Pen {
     x: f32,
@@ -148,7 +122,6 @@ impl Pen {
     }
 }
 
-/// Further down by so much.
 impl AddAssign<f32> for Pen {
     fn add_assign(&mut self, by: f32) {
         self.y += by * self.k;
@@ -156,12 +129,10 @@ impl AddAssign<f32> for Pen {
 }
 
 impl Screens {
-    /// Whether something is to be asked before the pages can be shown.
     pub(super) fn asks(&self, auth: &Auth) -> bool {
         let choose = self.core.store.get().settings.choose;
         match auth {
             Auth::Ready => choose,
-            // While Telegram starts, what was here last time already is.
             Auth::Starting => choose || self.before.is_empty(),
             _ => true,
         }
@@ -180,7 +151,6 @@ impl Screens {
         let w = &mut self.welcome;
         if std::mem::discriminant(&w.auth) != std::mem::discriminant(&auth) {
             let start = |a: &Auth| matches!(a, Auth::Phone | Auth::Qr(_));
-            // The QR code may come while a number is being typed.
             if !(start(&w.auth) && start(&auth)) {
                 self.form.clear();
                 w.again = false;
@@ -201,7 +171,6 @@ impl Screens {
         };
         if self.welcome.called && !busy {
             self.welcome.called = false;
-            // Another number leads to the same question for a code.
             if error.is_none() && self.welcome.again {
                 self.welcome.again = false;
                 self.form.clear();
@@ -209,15 +178,12 @@ impl Screens {
             }
         }
         let error = error.as_deref();
-        // All of it gets smaller in a window that is too small for it.
-        // In a narrow one it also keeps clear of the window's buttons.
         let free = if full.width() < 720.0 { full.with_min_y(full.top() + 46.0) } else { full };
         let k = (free.width() / 520.0).min(free.height() / 510.0).min(1.0);
         let t = motion::ease(ui.ctx(), egui::Id::unique(("welcome", self.welcome.nth)), true, 0.32, 0.0);
         let pen = |tall: f32| Pen { x: free.center().x, y: free.center().y - tall * k / 2.0 + 6.0 * (1.0 - t), k };
         ui.scope_builder(egui::UiBuilder::new().max_rect(full).id_salt(self.welcome.nth), |ui| {
             ui.multiply_opacity(t);
-            // A line to type in is as high as its words, or they would sit too low in a small window.
             ui.spacing_mut().interact_size.y = 0.0;
             match now {
                 Step::Wait => {
@@ -250,7 +216,6 @@ impl Screens {
         });
     }
 
-    /// Posters in leaning columns, nearly as dark behind the words as at the edges.
     fn wall(&mut self, ui: &Ui) {
         let full = ui.max_rect();
         let p = ui.painter();
@@ -280,7 +245,6 @@ impl Screens {
                 }
             }
         }
-        // A little darker in the middle.
         let dark = Color32::from_black_alpha(158);
         let mut m = egui::Mesh::default();
         m.colored_vertex(full.center(), dark);
@@ -392,7 +356,6 @@ impl Screens {
             typed(ui, &mut at, &mut self.form, "Code", false, fresh, on, busy)
         } else {
             boxes(ui, &mut at, &mut self.form, digits, fresh);
-            // It goes off by itself, once.
             !busy && self.form.len() == digits && self.form != self.welcome.sent
         };
         if send {
@@ -444,7 +407,6 @@ impl Screens {
         }
     }
 
-    /// Takes in the chats, and the videos that are the library's in a moment.
     fn look_around(&mut self, ctx: &egui::Context) {
         let settled = self.welcome.since.is_some_and(|s| s.elapsed() > SETTLE);
         if let Some(wait) = self.welcome.looked.and_then(|l| LOOK.checked_sub(l.elapsed())) {
@@ -454,7 +416,6 @@ impl Screens {
         self.welcome.looked = Some(Instant::now());
         self.latest();
         let (mut all, _) = self.chats_with_videos(&Sources::default());
-        // One's own chat is where most put what they want to watch.
         all.sort_by_key(|c| c.id != crate::shelf::saved());
         let w = &mut self.welcome;
         if w.since.is_none() && !all.is_empty() {
@@ -463,8 +424,6 @@ impl Screens {
         w.chats = if w.some || settled { in_place(&w.chats, all) } else { all };
     }
 
-    /// All chats, or some of them. The title, the switch and the button stay where they are, and only
-    /// what is between them changes.
     fn which(&mut self, ui: &mut Ui, mut at: Pen, tall: f32) {
         head(ui, &mut at, "Where are your videos?");
         at += 22.0;
@@ -501,18 +460,15 @@ impl Screens {
         }
     }
 
-    /// A few of the chats side by side, for all of them.
     fn every(&mut self, ui: &mut Ui, area: Rect, k: f32) {
         let some: Vec<Chat> = self.welcome.chats.iter().take(7).cloned().collect();
         let (size, apart) = (72.0 * k, 54.0 * k);
-        // Until they are there, their places are.
         let n = if some.is_empty() { 7 } else { some.len() };
         let middle = area.center().y - 22.0 * k;
         for i in 0..n {
             let at = pos2(area.center().x + (i as f32 - (n - 1) as f32 / 2.0) * apart, middle);
             ui.painter().circle_filled(at, size / 2.0 + 4.0 * k, Color32::BLACK);
             match some.get(i) {
-                // The next one covers the side of it, and would cut a second letter.
                 Some(c) => self.face_with(ui, Rect::from_center_size(at, Vec2::splat(size)), c, 1),
                 None => {
                     ui.painter().circle_filled(at, size / 2.0, FILL);
@@ -523,7 +479,6 @@ impl Screens {
         ui.painter().text(pos2(area.center().x, middle + size / 2.0 + 20.0 * k), Align2::CENTER_TOP, text, theme::body(16.0 * k), SOFT);
     }
 
-    /// The chats to tick.
     fn pick_some(&mut self, ui: &mut Ui, r: Rect, k: f32) {
         let round = 30.0 * k;
         plate(ui, r, round);
@@ -542,13 +497,11 @@ impl Screens {
             return;
         }
         let tall = ITEM * k;
-        // As far in as the round corners of the plate need.
         let inner = Rect::from_min_max(pos2(rest.left() + 9.0 * k, rest.top() + 1.0), pos2(rest.right() - 9.0 * k, rest.bottom() - 1.0));
         let goes_on = list.len() as f32 * tall + 8.0 * k > inner.height();
         let bar = Rect::from_min_max(pos2(r.right() - 11.0 * k, rest.top() + 10.0 * k), pos2(r.right() - 5.0 * k, r.bottom() - round));
         let (above, below) = ui
             .scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
-                // Always in sight, so that it is seen that there is more.
                 ui.spacing_mut().scroll = egui::style::ScrollStyle {
                     bar_width: 6.0 * k,
                     floating_width: 4.0 * k,
@@ -582,7 +535,6 @@ impl Screens {
                 (o.state.clamped_offset().y, o.content_size.y - o.inner_rect.height() - o.state.clamped_offset().y)
             })
             .inner;
-        // What goes on beyond the edges fades into them.
         let high = 26.0 * k;
         let edge = |left: f32| (left / high).clamp(0.0, 1.0);
         let side = inner.with_max_x(inner.right() - 8.0 * k);
@@ -633,12 +585,10 @@ impl Screens {
     }
 }
 
-/// What things lie on, with an edge that is hardly there.
 fn plate(ui: &Ui, r: Rect, round: f32) {
     ui.painter().rect(r, round, FILL, Stroke::new(1.0, Color32::from_white_alpha(11)), egui::StrokeKind::Inside);
 }
 
-/// Words in the middle, drawn closer together by a part of their size.
 fn title(ui: &Ui, text: &str, size: f32, closer: f32) -> Arc<egui::Galley> {
     let mut job = egui::text::LayoutJob { halign: egui::Align::Center, ..Default::default() };
     let format = egui::TextFormat { extra_letter_spacing: size * closer, line_height: Some(size * 1.08), ..egui::TextFormat::simple(theme::body(size), Color32::WHITE) };
@@ -662,7 +612,6 @@ fn note(ui: &Ui, at: &mut Pen, text: &str, ink: Color32) {
     at.y += h;
 }
 
-/// What went wrong has its place, so that nothing moves for it.
 fn wrong(ui: &Ui, at: &mut Pen, text: Option<&str>) {
     let top = at.y;
     if let Some(t) = text {
@@ -675,7 +624,6 @@ fn pill_width(ui: &Ui, text: &str, side: f32) -> f32 {
     ui.painter().layout_no_wrap(text.into(), theme::strong(15.5), Color32::WHITE).size().x + side * 2.0
 }
 
-/// The button for what comes next. With `code` it has the sign of a QR code, of this size.
 fn pill(ui: &mut Ui, r: Rect, text: &str, on: bool, code: Option<f32>) -> bool {
     let resp = ui.interact(r, ui.scope_id().with(("pill", r.top() as i32 / 8, code.is_some())), if on { Sense::click() } else { Sense::hover() });
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, on, text));
@@ -705,7 +653,6 @@ fn pill(ui: &mut Ui, r: Rect, text: &str, on: bool, code: Option<f32>) -> bool {
     resp.clicked()
 }
 
-/// The button for the other way.
 fn dim(ui: &mut Ui, r: Rect, text: &str) -> bool {
     let resp = ui.interact(r, ui.scope_id().with("dim"), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
@@ -717,7 +664,6 @@ fn dim(ui: &mut Ui, r: Rect, text: &str) -> bool {
     resp.clicked()
 }
 
-/// The other way, in words only.
 fn quiet(ui: &mut Ui, at: &mut Pen, text: &str) -> bool {
     let g = ui.painter().layout_no_wrap(text.into(), theme::body(15.0 * at.k), Color32::PLACEHOLDER);
     let r = at.row(g.size().x / at.k + 32.0, 40.0);
@@ -731,7 +677,6 @@ fn quiet(ui: &mut Ui, at: &mut Pen, text: &str) -> bool {
     resp.clicked()
 }
 
-/// One of two, with the white that lies under it sliding over. Returns the other one when it is wanted.
 fn switch(ui: &mut Ui, at: &mut Pen, names: [&str; 2], second: bool) -> Option<bool> {
     let k = at.k;
     let font = theme::body(16.5 * k);
@@ -770,7 +715,6 @@ fn edit<'a>(text: &'a mut String, hint: &str, font: egui::FontId, wide: f32) -> 
         .desired_width(wide)
 }
 
-/// A line to type in, with a round button at its end. Returns whether what is in it is to be sent.
 #[allow(clippy::too_many_arguments)]
 fn typed(ui: &mut Ui, at: &mut Pen, text: &mut String, hint: &str, secret: bool, fresh: bool, on: bool, busy: bool) -> bool {
     let k = at.k;
@@ -804,7 +748,6 @@ fn typed(ui: &mut Ui, at: &mut Pen, text: &mut String, hint: &str, secret: bool,
     on && !busy && (enter || button.clicked())
 }
 
-/// A box for each digit, over one line that is typed or pasted into.
 fn boxes(ui: &mut Ui, at: &mut Pen, text: &mut String, n: usize, fresh: bool) {
     let k = at.k;
     let wide = (480.0 / n as f32 - 10.0).min(58.0);
@@ -840,11 +783,9 @@ fn boxes(ui: &mut Ui, at: &mut Pen, text: &mut String, n: usize, fresh: bool) {
     }
 }
 
-/// The first `n` digits of what was typed or pasted.
 fn digits(text: &str, n: usize) -> String {
     text.chars().filter(char::is_ascii_digit).take(n).collect()
 }
-/// The code in round dots, about `wide` pixels across. Each dot has a whole number of them.
 fn qr(ctx: &egui::Context, text: &str, wide: usize) -> Option<egui::TextureHandle> {
     let code = qrcode::QrCode::new(text.as_bytes()).ok()?;
     let n = code.width();
@@ -855,10 +796,8 @@ fn qr(ctx: &egui::Context, text: &str, wide: usize) -> Option<egui::TextureHandl
     Some(ctx.load_texture("qr", egui::ColorImage::new([side, side], dots), egui::TextureOptions::LINEAR))
 }
 
-/// How much of a pixel of it is dark, from 0 to 1.
 fn ink(dark: &[bool], n: usize, cell: usize, px: usize, py: usize) -> f32 {
     let at = vec2(px as f32 + 0.5, py as f32 + 0.5) / cell as f32;
-    // How far it is outside of a round square in the middle of a corner.
     let square = |middle: Vec2, half: f32, round: f32| {
         let d = (at - middle).abs() - Vec2::splat(half - round);
         d.max(Vec2::ZERO).length() + d.x.max(d.y).min(0.0) - round
@@ -922,7 +861,6 @@ mod tests {
         let (n, cell) = (code.width(), 7);
         let dark: Vec<bool> = code.to_colors().into_iter().map(|c| c == qrcode::Color::Dark).collect();
         for (i, d) in dark.iter().enumerate() {
-            // A phone looks at the middle of each.
             let seen = ink(&dark, n, cell, i % n * cell + cell / 2, i / n * cell + cell / 2);
             assert_eq!(seen > 0.5, *d, "{} {}", i % n, i / n);
         }

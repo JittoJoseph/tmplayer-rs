@@ -1,5 +1,4 @@
-//! The controls over the video. They live in a layer of their own (see `gfx`), and when they hide
-//! that layer goes away with them: a playing video costs the UI nothing.
+//! The controls over the video.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -19,7 +18,6 @@ use crate::peek::{Glimpse, Peek};
 use crate::stream;
 use crate::subs::{self, Found, Want};
 
-/// What a thread is looking for on behalf of the player, and what it found.
 #[derive(Clone, Default)]
 enum Search<T> {
     #[default]
@@ -36,38 +34,26 @@ const SPEEDS: &[f64] = &[0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
 
 #[derive(Clone, Copy, PartialEq)]
 enum Menu {
-    /// Sound tracks and subtitles, side by side.
     Tracks,
-    /// Subtitles from OpenSubtitles.
     Online,
     More,
     Cast,
-    /// Drawn by the screens, which know the series.
     Episodes,
 }
 
 pub struct Player {
     pub video: Video,
-    /// Its title, and what goes under that.
     heading: (String, String),
-    /// What plays after it, and its heading.
     next: Option<(Arc<Video>, (String, String))>,
-    /// The viewer does not want to hear about the next one.
     stay: bool,
     filled: bool,
-    /// A part of the video with a chapter of its own that can be skipped, and where it ends.
     skip: Option<(&'static str, f64)>,
-    /// What to look for at OpenSubtitles.
     want: Want,
     online: Shared<Found>,
-    /// Subtitles on their way, and what went wrong with the last ones.
     fetched: Shared<std::path::PathBuf>,
     devices: Shared<Device>,
-    /// The video is on a television, and waits here.
     cast: Option<Session>,
-    /// What plays after what.
     queue: Vec<Arc<Video>>,
-    /// Another one of them, asked for from outside the window.
     wanted: Option<Arc<Video>>,
     generation: u64,
     begun: bool,
@@ -76,31 +62,21 @@ pub struct Player {
     wheel: super::wheel::Wheel,
     menu: Option<(Menu, Rect)>,
     scrub: Option<f64>,
-    /// Where on the seek bar the pointer was last.
     over: f32,
-    /// How much of the controls is there, from 0 to 1.
     here: f32,
-    /// Where the subtitles stand, as mpv was last told.
     low: f32,
-    /// It was paused or not, and since when, for the sign in the middle.
     was: Option<bool>,
     sign: Option<(bool, Instant)>,
-    /// A double click pauses and goes on again, which is no news.
     hush: Instant,
-    /// What was offered last, while it goes.
     offer: (f64, &'static str, f64),
     osd: Option<(String, Instant)>,
     saved: Instant,
     failed: Option<String>,
     shown: bool,
     stats: bool,
-    /// Keeps the controls up, for the benchmark.
     pub pinned: bool,
-    /// It is an episode of a series.
     pub series: bool,
-    /// The episodes were asked for with the keys.
     call: bool,
-    /// What mpv opened it by, for the pictures over the seek bar, which start with the first look.
     address: String,
     peek: Option<Peek>,
 }
@@ -113,7 +89,6 @@ pub enum Ask {
     DragWindow,
 }
 
-/// Where the way back is. On a Mac the window's own buttons come first.
 fn back(full: Rect, x: f32, fullscreen: bool) -> Pos2 {
     full.min + if fullscreen || crate::os::OWN_FRAME { vec2(x, 44.0) } else { vec2(x.max(118.0), 32.0) }
 }
@@ -131,19 +106,16 @@ impl Player {
         p
     }
 
-    /// What comes after `v` in a queue.
     pub fn after(queue: &[Arc<Video>], v: &Video) -> Option<Arc<Video>> {
         let at = queue.iter().position(|q| q.same(v))?;
         queue.get(at + 1).cloned()
     }
 
-    /// Whether there is a picture of it yet.
     pub fn ready(&self, mpv: &Mpv) -> bool {
         let s = mpv.state();
         s.generation == self.generation && s.loaded
     }
 
-    /// Whether the viewer waits for it with nothing else to look at.
     pub fn waits(&self) -> bool {
         self.cast.is_none() && self.failed.is_none()
     }
@@ -152,7 +124,6 @@ impl Player {
         self.shown
     }
 
-    /// A file on the disk, which has no message, no history and no neighbours.
     pub fn local(core: &Arc<Core>, mpv: &Mpv, path: &str) -> Player {
         let title = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         Player::start(core, mpv, Video { title, ..Default::default() }, vec![], path, 0.0, (None, None))
@@ -257,7 +228,6 @@ impl Player {
         self.menu = None;
     }
 
-    /// Takes the video back from the television, to where that was.
     fn end_cast(&mut self, core: &Arc<Core>, mpv: &Mpv, play: bool) {
         let Some(c) = self.cast.take() else { return };
         let n = c.now();
@@ -271,7 +241,6 @@ impl Player {
         }
     }
 
-    /// The controls of a video that is on a television.
     fn casting(&mut self, ui: &mut Ui, core: &Arc<Core>, mpv: &Mpv, full: Rect) -> Ask {
         let Some(c) = &self.cast else { return Ask::Nothing };
         let (n, device) = (c.now(), c.device.clone());
@@ -362,7 +331,6 @@ impl Player {
         });
     }
 
-    /// Whether the episodes are open.
     pub fn episodes(&self) -> bool {
         self.menu.is_some_and(|(m, _)| m == Menu::Episodes)
     }
@@ -371,7 +339,6 @@ impl Player {
         self.next.as_ref().map(|(v, _)| v.clone())
     }
 
-    /// Other words for what plays and for what comes after it.
     pub fn rename(&mut self, now: (String, String), then: Option<(String, String)>) {
         self.heading = now;
         if let (Some((_, h)), Some(to)) = (&mut self.next, then) {
@@ -392,7 +359,6 @@ impl Player {
         self.queue.get(at.checked_add_signed(by)?).cloned()
     }
 
-    /// What the system is told about it. Nothing while it is on a television.
     pub fn playing(&self, mpv: &Mpv) -> Option<Playing> {
         let s = mpv.state();
         (s.generation == self.generation && s.loaded && self.cast.is_none()).then(|| Playing {
@@ -409,7 +375,6 @@ impl Player {
         self.wanted.take()
     }
 
-    /// Does what was asked for from outside the window.
     pub fn press(&mut self, mpv: &Mpv, press: Press) {
         if self.cast.is_some() {
             return;
@@ -429,7 +394,6 @@ impl Player {
         self.osd = Some((text.into(), Instant::now()));
     }
 
-    /// Once a second from the app, drawn or not. Returns whether there is something new to draw.
     pub fn tick(&mut self, core: &Arc<Core>, mpv: &Mpv) -> bool {
         let s = mpv.state();
         if self.saved.elapsed() > Duration::from_secs(5) && s.loaded && !s.paused {
@@ -449,7 +413,6 @@ impl Player {
         news
     }
 
-    /// How many seconds until the next one starts, when it is time to say so.
     fn coming(&self, s: &State) -> Option<f64> {
         let left = s.duration - s.time;
         (self.next.is_some() && !self.stay && s.loaded && s.duration > 300.0 && left < 30.0 && left > 0.0).then_some(left)
@@ -485,7 +448,6 @@ impl Player {
             i.events
                 .iter()
                 .filter_map(|e| match e {
-                    // With Cmd they are the system's.
                     egui::Event::Key { key, pressed: true, modifiers, .. } if !modifiers.mac_cmd => Some((*key, *modifiers)),
                     _ => None,
                 })
@@ -495,7 +457,6 @@ impl Player {
             match key {
                 Key::E if self.episodes() => self.menu = None,
                 Key::E => self.call = self.series,
-                // These go about in the episodes while they are open.
                 Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown | Key::Home if self.episodes() => {}
                 Key::Space | Key::K => mpv.command(&["cycle", "pause"]),
                 Key::ArrowLeft => self.seek_by(mpv, s, if with.shift { -60.0 } else { -10.0 }),
@@ -525,7 +486,6 @@ impl Player {
         ask
     }
 
-    /// Draws the controls. Returns what the viewer wants and whether anything shows.
     pub fn show(&mut self, ui: &mut Ui, core: &Arc<Core>, mpv: &Mpv, fullscreen: bool) -> (Ask, bool) {
         let s = mpv.state();
         let ours = s.generation == self.generation;
@@ -538,7 +498,6 @@ impl Player {
                 mpv.set("sid", &if t == 0 { "no".into() } else { t.to_string() });
             }
         }
-        // The keys belong to the video here, not to a button that was clicked last.
         if let Some(id) = ui.memory(|m| m.focused()) {
             ui.memory_mut(|m| m.surrender_focus(id));
         }
@@ -597,7 +556,6 @@ impl Player {
         let bars = fresh || s.paused && s.loaded || self.menu.is_some() || self.call || self.scrub.is_some() || self.failed.is_some() || !s.loaded;
         self.shown = bars;
         self.here = motion::ease(&ctx, egui::Id::unique("controls"), bars, 0.24, 0.34);
-        // Subtitles step up out of the controls' way, as these come.
         let low = ((100.0 - 14.0 * self.here) * 2.0).round() / 2.0;
         if low != self.low {
             self.low = low;
@@ -615,7 +573,6 @@ impl Player {
             ask = Ask::DragWindow;
         }
         if surface.double_clicked() {
-            // The first click of the two paused it.
             mpv.command(&["cycle", "pause"]);
             self.hush = now + Duration::from_millis(400);
             ask = Ask::ToggleFullscreen;
@@ -640,7 +597,6 @@ impl Player {
                 ask = Ask::Open(Arc::new(self.video.clone()));
             }
         }
-        // A jump to what is on disk is over before the wheel would be seen.
         let wheel = motion::travel(&ctx, egui::Id::unique("waiting"), waiting && self.waits() && ours && s.loaded, 0.6, 0.15);
         let wheel = motion::both((wheel - 0.45) / 0.55);
         if wheel > 0.0 {
@@ -685,16 +641,12 @@ impl Player {
             drawn = true;
         }
         if drawn && bars {
-            // The clock moves four times a second, which is all the eye gets from it.
             let wait = if s.paused && s.loaded { HIDE_AFTER } else { Duration::from_millis(250) };
             ctx.request_repaint_after(wait);
         }
         (ask, drawn)
     }
 
-    /// Skipping a part, and what comes next: both may stand there without the controls.
-    /// The sign for paused or not in the middle, for a moment after it changed. Returns whether it
-    /// is to be seen.
     fn signal(&mut self, ui: &Ui, full: Rect) -> bool {
         const LONG: f32 = 0.6;
         let Some((paused, since)) = self.sign else { return false };
@@ -712,7 +664,6 @@ impl Player {
         true
     }
 
-    /// Returns what was chosen, and whether anything is to be seen.
     fn offers(&mut self, ui: &mut Ui, mpv: &Mpv, coming: Option<f64>, full: Rect) -> (Option<Ask>, bool) {
         let edge = (full.width() * 0.03).clamp(20.0, 56.0);
         let low = full.bottom() - 56.0 - 112.0 * self.here;
@@ -726,7 +677,6 @@ impl Player {
             (self.offer.1, self.offer.2) = (what, to);
         }
         let seen = card > 0.0 || skip > 0.0;
-        // They come up into their place. What is on its way out is only to be looked at.
         let ask = if let Some((v, heading)) = self.next.clone().filter(|_| card > 0.0) {
             ui.set_opacity(card);
             self.up_next(ui, v, heading, pos2(full.right() - edge, low + 16.0 * (1.0 - card)), next)
@@ -783,12 +733,10 @@ impl Player {
         parts::fade(&p, Rect::from_min_size(full.min, vec2(full.width(), 130.0)), Color32::from_black_alpha(150), Align2::CENTER_TOP);
         parts::fade(&p, Rect::from_min_max(pos2(full.left(), full.bottom() - 290.0), full.max), Color32::from_black_alpha(215), Align2::CENTER_BOTTOM);
 
-        // They come from their edges, and go back to them. What darkens the picture behind them stays.
         let away = 16.0 * (1.0 - self.here);
         let window = full;
         let full = full.translate(vec2(0.0, away));
 
-        // The bars swallow clicks, so a near miss does not pause.
         let low = Rect::from_min_max(pos2(full.left(), full.bottom() - 108.0), full.max);
         ui.interact(low, ui.scope_id().with("low"), Sense::click());
 
@@ -796,7 +744,6 @@ impl Player {
             ask = Some(Ask::Close);
         }
 
-        // What is playing, over the seek bar.
         let wide = full.width() - edge * 2.0;
         let mut y = full.bottom() - 104.0;
         if !self.heading.1.is_empty() {
@@ -811,14 +758,12 @@ impl Player {
 
         let time = self.seek_bar(ui, core, mpv, s, Rect::from_min_max(pos2(full.left() + edge, full.bottom() - 98.0), pos2(full.right() - edge, full.bottom() - 74.0)));
 
-        // The row of buttons: playing at the left, choosing at the right.
         let y = full.bottom() - 42.0;
         let on = s.loaded && self.failed.is_none();
         let mut x = full.left() + edge + 10.0;
         if button(ui, pos2(x, y), "", 23.0, "Play or pause (Space)", on).clicked() {
             mpv.command(&["cycle", "pause"]);
         }
-        // One sign turns into the other.
         let still = motion::ease(ui.ctx(), egui::Id::unique("play or pause"), s.paused, 0.2, 0.2);
         let ink = if on { theme::TEXT } else { Color32::from_white_alpha(80) };
         for (sign, t) in [(icon::PLAY, still), (icon::PAUSE, 1.0 - still)] {
@@ -854,7 +799,6 @@ impl Player {
         }
         let sounds = s.tracks.iter().filter(|t| t.kind == "audio").count();
         for (menu, i, tip) in [(Menu::More, icon::MORE, "More"), (Menu::Tracks, icon::CAPTIONS, "Audio and subtitles (A, S)"), (Menu::Episodes, icon::EPISODES, "Episodes (E)")] {
-            // A file of one's own may have nothing to choose here.
             let none = self.video.message == 0 && sounds < 2 && !s.tracks.iter().any(|t| t.kind == "sub");
             if menu == Menu::Tracks && none || menu == Menu::Episodes && !self.series {
                 continue;
@@ -866,7 +810,6 @@ impl Player {
                 self.menu = (!same).then_some((menu, r.rect));
             }
         }
-        // One can still be on its way out while the next comes in.
         for menu in [Menu::Tracks, Menu::Online, Menu::More, Menu::Cast] {
             let by = self.menu.filter(|(m, _)| *m == menu).map(|(_, by)| by);
             let t = motion::ease(ui.ctx(), ui.scope_id().with(("menu comes", menu as u8)), by.is_some(), 0.22, 0.14);
@@ -877,8 +820,6 @@ impl Player {
         ask
     }
 
-    /// The line the video is a place on. Returns the time to show: where it plays, or where the
-    /// viewer is dragging it to.
     fn seek_bar(&mut self, ui: &mut Ui, core: &Core, mpv: &Mpv, s: &State, area: Rect) -> f64 {
         let p = ui.painter().clone();
         let (left, right, y) = (area.left(), area.right(), area.center().y);
@@ -891,7 +832,6 @@ impl Player {
         let bar = |a: f32, b: f32| Rect::from_min_max(pos2(a, y - half), pos2(b.max(a), y + half));
         p.rect_filled(bar(left, right), half, Color32::from_white_alpha(56));
         let time = self.scrub.unwrap_or(s.time);
-        // How far it could play on from here. What else is on disk would be specks along the line.
         if let Some(f) = core.hub.get(self.video.file).filter(|f| f.size > 0) {
             let size = f.size as f64;
             let here = (s.time / span * size) as u64;
@@ -929,7 +869,6 @@ impl Player {
         time
     }
 
-    /// What there is to see at a place on the seek bar, over it.
     #[allow(clippy::too_many_arguments)]
     fn preview(&mut self, ui: &Ui, mpv: &Mpv, core: &Core, s: &State, t: f64, x: f32, area: Rect) {
         let p = ui.painter();
@@ -943,11 +882,9 @@ impl Player {
         let (size, picture) = match peek.look(ui.ctx(), t) {
             Glimpse::Picture(tex) => (most.min(vec2(most.y, most.x) * ratio(tex.resolution_vec2())), Some(tex)),
             Glimpse::Coming(shape) => (most.min(vec2(most.y, most.x) * ratio(vec2(shape, 1.0))), None),
-            // Nothing to be had there now: the time alone.
             Glimpse::Nothing => (vec2(text.size().x, 0.0), None),
         };
         let middle = x.clamp(area.left() + size.x / 2.0, (area.right() - size.x / 2.0).max(area.left() + size.x / 2.0));
-        // Under the picture, so it covers none of it, and in the same place without one.
         p.galley(pos2(middle - text.size().x / 2.0, area.top() - 4.0 - text.size().y), text.clone(), theme::TEXT);
         if size.y < 1.0 {
             return;
@@ -963,7 +900,6 @@ impl Player {
         p.rect_stroke(r, theme::ROUND, Stroke::new(1.0, Color32::from_white_alpha(46)), egui::StrokeKind::Inside);
     }
 
-    /// The loudspeaker, whose slider comes out while the pointer is there. Returns where it ends.
     fn volume_control(&mut self, ui: &mut Ui, core: &Core, mpv: &Mpv, s: &State, at: egui::Pos2) -> f32 {
         const LONG: f32 = 92.0;
         let quiet = s.muted || s.volume < 0.5;
@@ -993,7 +929,6 @@ impl Player {
         left + (LONG + 8.0) * was
     }
 
-    /// Where the corner of everything that opens is: over the end of the seek bar.
     pub fn corner(full: Rect) -> egui::Pos2 {
         full.right_bottom() - vec2((full.width() * 0.03).clamp(20.0, 56.0), 112.0)
     }
@@ -1006,10 +941,8 @@ impl Player {
         let audio: Vec<&Track> = s.tracks.iter().filter(|t| t.kind == "audio").collect();
         let subs: Vec<&Track> = s.tracks.iter().filter(|t| t.kind == "sub").collect();
         let online = self.video.message != 0 && !subtitles_key(&core.store.get().settings).is_empty();
-        // A single sound track is no choice.
         let sides = (audio.len() > 1, self.video.message != 0 || !subs.is_empty());
         let (heard, read) = (called(&audio), called(&subs));
-        // As wide as their longest name asks for.
         let room = |names: &[String]| {
             let p = ui.painter();
             let most = names.iter().map(|n| p.layout_no_wrap(n.clone(), theme::strong(14.5), theme::TEXT).size().x).fold(0.0, f32::max);
@@ -1152,7 +1085,6 @@ impl Player {
                 }
             });
         });
-        // One on its way out has no say any more.
         let Some(by) = by else { return };
         if let Some(d) = chosen {
             self.start_cast(ui, core, mpv, s, &d);
@@ -1188,7 +1120,6 @@ impl Player {
     }
 }
 
-/// Runs `f` on a thread of its own and leaves what it found in `at`.
 fn look<T: Send + 'static>(ui: &Ui, at: &Shared<T>, f: impl FnOnce() -> Result<Vec<T>, String> + Send + 'static) {
     *at.lock() = Search::Going;
     let (at, ctx) = (at.clone(), ui.ctx().clone());
@@ -1209,7 +1140,6 @@ fn step(now: f64, by: isize) -> f64 {
     SPEEDS[at.saturating_add_signed(by).min(SPEEDS.len() - 1)]
 }
 
-/// A list with its name over it, next to another.
 fn column(ui: &mut Ui, name: &str, wide: f32, high: f32, add: impl FnOnce(&mut Ui)) {
     ui.vertical(|ui| {
         ui.set_width(wide);
@@ -1218,8 +1148,6 @@ fn column(ui: &mut Ui, name: &str, wide: f32, high: f32, add: impl FnOnce(&mut U
     });
 }
 
-/// What tracks are called: the language alone, with more of what is known only where two would
-/// otherwise read the same.
 fn called(tracks: &[&Track]) -> Vec<String> {
     let mut names: Vec<String> = tracks.iter().map(|t| name(t, 0)).collect();
     for much in 1..=3 {
@@ -1263,14 +1191,12 @@ fn name(t: &Track, much: usize) -> String {
     parts.join(" \u{b7} ")
 }
 
-/// A few quiet words in a menu.
 fn soft(ui: &mut Ui, text: &str) {
     egui::Frame::new().inner_margin(egui::Margin::symmetric(14, 8)).show(ui, |ui| {
         ui.add(egui::Label::new(egui::RichText::new(text).font(theme::body(13.5)).color(theme::SOFT)).wrap());
     });
 }
 
-/// Width over height and height over width.
 fn ratio(size: egui::Vec2) -> egui::Vec2 {
     vec2(size.x / size.y.max(1.0), size.y / size.x.max(0.01))
 }
@@ -1289,7 +1215,6 @@ pub fn button(ui: &mut Ui, at: egui::Pos2, icon: &str, size: f32, tip: &str, on:
     resp.on_hover_text(tip)
 }
 
-/// The chapter playing now, if it is one that many skip, and where it ends.
 fn skippable(s: &State) -> Option<(&'static str, f64)> {
     let at = s.chapters.iter().rposition(|c| c.time <= s.time + 0.05)?;
     let end = s.chapters.get(at + 1)?.time;
@@ -1304,7 +1229,6 @@ fn skippable(s: &State) -> Option<(&'static str, f64)> {
     } else {
         return None;
     };
-    // A "chapter" of half the video is no intro, and one about to end is not worth a button.
     (end - s.chapters[at].time < 400.0 && end - s.time > 2.0).then_some((what, end))
 }
 

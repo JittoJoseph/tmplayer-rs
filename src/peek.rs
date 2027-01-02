@@ -1,9 +1,4 @@
 //! Small pictures of other places in the video that plays, for the pointer over the seek bar.
-//!
-//! A second libmpv makes them, one at a time and only when asked: no sound, no subtitles, nothing
-//! read ahead, the nearest keyframe and no other, drawn small into memory. It starts with the
-//! first look and goes when nobody has looked for a while. The player that plays knows nothing
-//! of it. (thumbfast does the same for mpv's own window, with a second process.)
 
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -18,22 +13,16 @@ use crate::mpv::{self, c, Api, EventProperty, Handle, RenderParam};
 use crate::os;
 use crate::stream::{self, Hub};
 
-/// The most a picture measures, in pixels. A row is a whole number of 64 bytes, as mpv wants it.
 const WIDE: usize = 448;
 const TALL: usize = 256;
-/// How many are kept, at under half a megabyte each.
 const KEPT: usize = 90;
-/// A pointer that rests this long means the place it is at.
 const REST: Duration = Duration::from_millis(140);
 const IDLE: Duration = Duration::from_secs(20);
-/// The longest one picture may take, its download included.
 const LONGEST: Duration = Duration::from_secs(9);
-/// A place that gave nothing is tried again after this.
 const AGAIN: Duration = Duration::from_secs(5);
 
 pub enum Glimpse {
     Picture(TextureHandle),
-    /// On its way, with its width over its height.
     Coming(f32),
     Nothing,
 }
@@ -44,11 +33,8 @@ enum Made {
 }
 
 enum Say {
-    /// A picture of this place, by its number and its time.
     Want(u32, f64),
-    /// The pointer left.
     Rest,
-    /// mpv has something to tell, or to draw.
     Events,
     Draw,
     Stop,
@@ -65,9 +51,7 @@ pub struct Peek {
     made: Receiver<(u32, Made)>,
     kept: HashMap<u32, Kept>,
     hub: Arc<Hub>,
-    /// Seconds from one place to the next: a picture stands for all of that.
     step: f64,
-    /// The place the pointer was at last.
     at: u32,
     asked: Option<u32>,
     seen: Instant,
@@ -92,7 +76,6 @@ impl Peek {
         Peek { say, made, kept: HashMap::new(), hub, step: step(duration), at: 0, asked: None, seen: Instant::now(), shape: 16.0 / 9.0, count: 0 }
     }
 
-    /// What there is of `time` now. What is missing is asked for.
     pub fn look(&mut self, ctx: &Context, time: f64) -> Glimpse {
         self.seen = Instant::now();
         self.count += 1;
@@ -120,7 +103,6 @@ impl Peek {
             match &k.picture {
                 Some(t) => {
                     let t = t.clone();
-                    // One asked for on the way here is not waited for any more.
                     if self.asked.take().is_some() {
                         self.hub.look();
                         let _ = self.say.send(Say::Rest);
@@ -136,12 +118,10 @@ impl Peek {
             self.hub.look();
             let _ = self.say.send(Say::Want(slot, slot as f64 * self.step));
         }
-        // Until it is here, its neighbour is closer to the truth than an empty frame.
         let near = [1, -1, 2, -2].into_iter().filter_map(|by| slot.checked_add_signed(by)).find_map(|s| self.kept.get(&s)?.picture.clone());
         near.map_or(Glimpse::Coming(self.shape), Glimpse::Picture)
     }
 
-    /// Called while the pointer is not on the bar: what was asked for is not wanted any more.
     pub fn away(&mut self) {
         if self.asked.is_some() && self.seen.elapsed() > Duration::from_millis(60) {
             self.asked = None;
@@ -153,19 +133,15 @@ impl Peek {
 
 impl Drop for Peek {
     fn drop(&mut self) {
-        // A read that waits for its bytes ends, and the thread after it. Nobody waits for that.
         self.hub.look();
         let _ = self.say.send(Say::Stop);
     }
 }
 
-/// The place a pointer at `x` is at. It keeps the one it has until it is well past the border, since
-/// a hand trembles and every change starts a new picture.
 fn stay(now: u32, x: f64) -> u32 {
     if (x - now as f64).abs() < 0.65 { now } else { x.round().max(0.0) as u32 }
 }
 
-/// Close enough to tell scenes apart, and far enough that most of a bar is soon known.
 fn step(duration: f64) -> f64 {
     (duration / 600.0).clamp(1.0, 15.0)
 }
@@ -209,7 +185,6 @@ impl Worker {
             self.hub.give_back(self.file);
             match got {
                 Ok(Some(i)) => tell(slot, Made::Picture(i)),
-                // Turned away from before it was there.
                 Ok(None) => {}
                 Err(e) => {
                     log::debug!("no preview at {time:.0} s: {e}");
@@ -219,7 +194,6 @@ impl Worker {
         }
     }
 
-    /// The picture at `time`, or nothing when something else is wanted meanwhile.
     fn make(&mut self, time: f64) -> Result<Option<ColorImage>, String> {
         let begun = Instant::now();
         let mut earnest = false;
@@ -236,7 +210,6 @@ impl Worker {
         loop {
             let m = self.mpv.as_mut().expect("just made");
             if m.arrived {
-                // A read cut short because something else is wanted: word of that is on its way.
                 let missed = self.hub.missed() || doubt.is_some();
                 if missed && left.is_none() && doubt.get_or_insert_with(Instant::now).elapsed() < Duration::from_millis(80) {
                     self.listen(&mut left, Duration::from_millis(20))?;
@@ -244,8 +217,6 @@ impl Worker {
                 }
                 let m = self.mpv.as_mut().expect("just made");
                 m.arrived = false;
-                // Without its bytes mpv shows what it had before. One that came although the
-                // pointer has moved on is good for the next time it passes.
                 let near = !missed && m.time().is_some_and(|t| (t - time).abs() < 30.0);
                 return match m.picture() {
                     Some(i) if near => Ok(Some(i)),
@@ -262,7 +233,6 @@ impl Worker {
                 self.hub.look_in_earnest();
             }
             if begun.elapsed() > LONGEST || left.is_some_and(|l| l.elapsed() > Duration::from_secs(1)) {
-                // Stuck in something: the next one starts afresh.
                 self.mpv = None;
                 return if left.is_some() { Ok(None) } else { Err("it took too long".into()) };
             }
@@ -270,8 +240,6 @@ impl Worker {
         }
     }
 
-    /// Takes what there is to hear while a picture is being made. `left` is since when it is not
-    /// wanted any more.
     fn listen(&mut self, left: &mut Option<Instant>, longest: Duration) -> Result<(), String> {
         match self.heard.recv_timeout(longest) {
             Ok(Say::Events) => self.mpv.iter_mut().for_each(Small::events),
@@ -285,7 +253,6 @@ impl Worker {
                 left.get_or_insert_with(Instant::now);
             }
             Ok(Say::Stop) | Err(RecvTimeoutError::Disconnected) => {
-                // Heard again by the loop that ends this thread.
                 let _ = self.say.send(Say::Stop);
                 self.next = None;
                 return Err("closing".into());
@@ -300,12 +267,10 @@ impl Worker {
 #[derive(Clone, Copy)]
 struct Line([u8; 64]);
 
-/// The second mpv. Only the thread that made it uses it.
 struct Small {
     api: Api,
     handle: Handle,
     render: Handle,
-    /// Where its callbacks leave word. Alive until mpv is gone.
     say: *mut Sender<Say>,
     _hub: Arc<Hub>,
     open: bool,
@@ -314,7 +279,6 @@ struct Small {
     drawn: bool,
     shape: (i64, i64),
     wide_range: Option<Curve>,
-    /// How far the picture has to be turned to stand upright, in quarters.
     turned: u8,
     pixels: Vec<Line>,
     size: (usize, usize),
@@ -323,7 +287,6 @@ struct Small {
 // It is made on the thread that uses it, and never leaves that; only its empty place moves there.
 unsafe impl Send for Small {}
 
-/// How the brightness of an HDR video is written down.
 #[derive(Clone, Copy, PartialEq)]
 enum Curve {
     Pq,
@@ -378,7 +341,6 @@ impl Small {
             ("audio-file-auto", "no"),
             ("cover-art-auto", "no"),
             ("start", &start),
-            // The keyframe before the place, and nothing after it.
             ("hr-seek", "no"),
             // mpv cannot turn a picture it draws into memory: it would end the whole program.
             ("video-rotate", "no"),
@@ -386,7 +348,6 @@ impl Small {
             ("demuxer-readahead-secs", "0"),
             ("demuxer-max-bytes", "128KiB"),
             ("demuxer-max-back-bytes", "0"),
-            // The graphics chip is busy with the video itself, and slower to start than one frame is to decode.
             ("hwdec", "no"),
             ("vd-lavc-threads", "2"),
             ("vd-lavc-o", ""),
@@ -431,7 +392,6 @@ impl Small {
         self.command(&["seek", &format!("{time:.3}"), "absolute+keyframes"]);
     }
 
-    /// Where it stands. Asked only when a seek is over, when mpv answers at once.
     fn time(&self) -> Option<f64> {
         unsafe {
             let p = (self.api.get_property_string)(self.handle, c"time-pos".as_ptr());
@@ -497,7 +457,6 @@ impl Small {
     }
 
     fn picture(&mut self) -> Option<ColorImage> {
-        // The first frame can come before word of its size does.
         if self.drawn && self.size != fit(self.shape) {
             self.take();
         }
@@ -528,7 +487,6 @@ impl Drop for Small {
     }
 }
 
-/// The size a picture of a video this shape has: inside the most, its width a multiple of 16.
 fn fit((w, h): (i64, i64)) -> (usize, usize) {
     if w <= 0 || h <= 0 {
         return (WIDE, WIDE * 9 / 16);
@@ -539,7 +497,6 @@ fn fit((w, h): (i64, i64)) -> (usize, usize) {
     (wide, ((wide as f64 / shape).round() as usize).clamp(16, TALL + 8))
 }
 
-/// A picture turned clockwise by so many quarters.
 fn turn([w, h]: [usize; 2], from: Vec<Color32>, quarters: u8) -> ColorImage {
     let at = |x: usize, y: usize| from[y * w + x];
     match quarters {
@@ -550,7 +507,6 @@ fn turn([w, h]: [usize; 2], from: Vec<Color32>, quarters: u8) -> ColorImage {
     }
 }
 
-/// From a byte of an HDR picture to its light, where 1 is the white of a page.
 #[allow(clippy::excessive_precision)]
 fn tone(curve: Curve) -> [f32; 256] {
     std::array::from_fn(|i| {
@@ -569,8 +525,6 @@ fn tone(curve: Curve) -> [f32; 256] {
     })
 }
 
-/// An HDR pixel for a small picture on an ordinary screen: colours brought into its range, the
-/// brightest light folded in under white.
 fn narrow(light: &[f32; 256], p: [u8; 3]) -> Color32 {
     let [r, g, b] = p.map(|v| light[v as usize]);
     let c = [1.6605 * r - 0.5876 * g - 0.0728 * b, -0.1246 * r + 1.1329 * g - 0.0083 * b, -0.0182 * r - 0.1006 * g + 1.1187 * b];
@@ -626,7 +580,6 @@ mod tests {
         let t = tone(Curve::Pq);
         assert!(t.windows(2).all(|w| w[0] <= w[1]) && t[0] < 0.001);
         assert_eq!(narrow(&t, [0, 0, 0]), Color32::from_rgb(0, 0, 0));
-        // The white of a page is at 58% of the curve.
         let page = narrow(&t, [148, 148, 148]);
         assert!((150..225).contains(&page.r()) && page.r().abs_diff(page.b()) < 6, "{page:?}");
         assert!(narrow(&t, [255, 255, 255]).r() == 255);
@@ -656,7 +609,6 @@ mod tests {
             let raw: Vec<u8> = picture.pixels().iter().flat_map(|c| [c.r(), c.g(), c.b()]).collect();
             image::save_buffer(out.join(format!("{i}.png")), &raw, picture.width() as u32, picture.height() as u32, image::ColorType::Rgb8).unwrap();
         }
-        // Racing along the bar ends at the last place, and soon.
         let begun = Instant::now();
         for i in 0..40 {
             p.look(&ctx, long * i as f64 / 50.0);
@@ -671,7 +623,6 @@ mod tests {
         println!("a race over 40 places: {} ms, {} made", begun.elapsed().as_millis(), p.kept.len());
     }
 
-    /// Hands a real file over at a steady speed, from one place at a time as Telegram does.
     struct Slow {
         hub: Arc<Hub>,
         from: PathBuf,
@@ -698,7 +649,6 @@ mod tests {
                 let (mut a, mut b) = (std::fs::File::open(from).unwrap(), std::fs::File::options().write(true).open(&to).unwrap());
                 a.seek(SeekFrom::Start(offset)).unwrap();
                 b.seek(SeekFrom::Start(offset)).unwrap();
-                // The way there and back.
                 std::thread::sleep(Duration::from_millis(120));
                 let (mut done, mut part) = (0, vec![0; 256 * 1024]);
                 while job.load(SeqCst) == mine && done < limit && offset + done < size {
@@ -718,7 +668,6 @@ mod tests {
         }
     }
 
-    /// Plays at the speed the file needs while previews are asked for all over it.
     #[test]
     #[ignore]
     fn previews_of_a_file_still_downloading() {
@@ -736,7 +685,6 @@ mod tests {
         let playing = stream::Stream::open(&hub, 7, long as u64, false).unwrap();
         let stop = std::sync::atomic::AtomicBool::new(false);
         let natives = Path::new(env!("CARGO_MANIFEST_DIR")).join("natives");
-        // The same places in the whole file: what the pictures have to look like.
         let whole = Peek::new(&natives, hub.clone(), 0, &slow.from.to_string_lossy(), long, || {});
         let truth = |slot: u32, time: f64| {
             whole.say.send(Say::Want(slot, time)).unwrap();

@@ -23,7 +23,6 @@ use crate::store::Settings;
 use crate::ui::{theme, Move, Screens};
 use crate::update::Updates;
 
-/// Something changed on another thread. One is in the queue at most, however much there is.
 #[derive(Clone)]
 struct Wake {
     proxy: EventLoopProxy<()>,
@@ -47,14 +46,12 @@ struct Live {
     screens: Screens,
     core: Arc<Core>,
     swapchain: i64,
-    /// While mpv takes a new size, its picture is stretched to the window's.
     settling: Option<Instant>,
     repaint_at: Option<Instant>,
     ticked: Instant,
     monitor: Option<MonitorHandle>,
     awake: bool,
     media: os::Media,
-    /// What the system was last told that plays, and when.
     told: Option<(os::Playing, Instant)>,
     leaving: bool,
     again: bool,
@@ -68,7 +65,6 @@ struct App {
     bench: Option<Bench>,
     live: Option<Live>,
     error: Option<String>,
-    /// Starts again once it has ended, as the version that is ready.
     again: bool,
 }
 
@@ -77,9 +73,7 @@ struct Args {
     home: Option<PathBuf>,
     own_session: bool,
     offline: bool,
-    /// Opens out of sight and takes no focus, to be tested while someone uses the computer.
     aside: bool,
-    /// Off for tests of anything else, and where releases come from in place of GitHub.
     no_updates: bool,
     updates: Option<PathBuf>,
     file: Option<String>,
@@ -121,7 +115,6 @@ pub fn run(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// The folder with libmpv and TDLib: where an installed copy has them, or the repository's while developing.
 fn natives() -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     os::natives(&exe)
@@ -134,14 +127,12 @@ fn natives() -> Result<PathBuf, String> {
 fn mpv_options(s: &Settings) -> Vec<(&'static str, String)> {
     let mut o: Vec<(&str, String)> = [
         ("idle", "yes"),
-        // Nothing of mpv's own face or habits.
         ("config", "no"),
         ("osd-level", "0"),
         ("input-default-bindings", "no"),
         ("input-vo-keyboard", "no"),
         ("keep-open", "no"),
         ("audio-client-name", "TMPlayer"),
-        // The stream is a download: read ahead in memory, and start again soon after a stall.
         ("cache", "yes"),
         ("demuxer-max-bytes", "96MiB"),
         ("demuxer-max-back-bytes", "48MiB"),
@@ -158,7 +149,6 @@ fn mpv_options(s: &Settings) -> Vec<(&'static str, String)> {
     o
 }
 
-/// What Settings say, sent before every video.
 pub fn configure(mpv: &Mpv, s: &Settings) {
     mpv.set("hwdec", if s.software_decoding { "no" } else { crate::gfx::HWDEC });
     mpv.set("video-sync", if s.match_refresh { "display-resample" } else { "audio" });
@@ -168,7 +158,6 @@ pub fn configure(mpv: &Mpv, s: &Settings) {
     mpv.set("sub-delay", "0");
 }
 
-/// The one way into fullscreen and out of it.
 pub fn fill_screen(window: &Window, to: Option<Fullscreen>) {
     os::going_full(to.is_some());
     window.set_fullscreen(to);
@@ -195,7 +184,6 @@ impl Live {
             .with_inner_size(LogicalSize::new(1320.0, 820.0));
         look = os::frame(look, args.aside);
         if let Some((x, y, w, h, max)) = settings.window {
-            // Only where a screen still is.
             let seen = el.available_monitors().any(|m| {
                 let (p, s) = (m.position(), m.size());
                 x + 100 >= p.x && x + 100 < p.x + s.width as i32 && y >= p.y - 10 && y + 40 < p.y + s.height as i32
@@ -223,7 +211,6 @@ impl Live {
         }
         let mpv = {
             let wake = wake.clone();
-            // The clock alone wakes nothing: controls on screen ask for their own repaints.
             Mpv::new(&natives, &options, move |clock| {
                 if !clock {
                     wake.send();
@@ -290,7 +277,6 @@ impl Live {
         self.draw(wake);
     }
 
-    /// Tells mpv which screen it is on, whose refresh rate paces the picture.
     fn moved(&mut self) {
         if self.window.fullscreen().is_none() && !self.window.is_maximized() && !self.window.is_minimized().unwrap_or(false) {
             if let Ok(p) = self.window.outer_position() {
@@ -324,7 +310,6 @@ impl Live {
         }
     }
 
-    /// Does what was pressed outside the window, and tells the system what plays.
     fn take_media(&mut self) {
         while let Some(p) = self.media.pressed() {
             self.screens.press(&self.mpv, p);
@@ -389,7 +374,6 @@ impl Live {
         }
     }
 
-    /// Starts the UI's graphics over, after a driver update or a graphics chip that went away.
     fn rebuild(&mut self, wake: &Wake) {
         match Gfx::open(&self.window) {
             Ok(g) => {
@@ -478,7 +462,6 @@ impl ApplicationHandler<()> for App {
 
     fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         let Some(live) = &mut self.live else { return };
-        // The real pointer is never over a window out of sight, and Windows keeps saying so.
         if self.args.aside && matches!(event, WindowEvent::CursorLeft { .. }) {
             return;
         }

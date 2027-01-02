@@ -1,5 +1,4 @@
-//! The web, for pictures and descriptions. Every call has a limit in time and in size, and says
-//! nothing about the viewer: only what is asked for and the app's name.
+//! The web, for pictures and descriptions.
 
 use std::time::Duration;
 
@@ -7,9 +6,7 @@ use ureq::Agent;
 
 pub enum Answer {
     Body(Vec<u8>),
-    /// The address is right and there is nothing there.
     Nothing,
-    /// Not now. Seconds to wait, when the server said so.
     Later(u64),
 }
 
@@ -20,12 +17,10 @@ impl Web {
         Web::made(true, 25)
     }
 
-    /// For devices in the house, which speak plain HTTP and answer at once or not at all.
     pub fn near() -> Web {
         Web::made(false, 6)
     }
 
-    /// For files that take their time.
     pub fn patient() -> Web {
         Web::made(true, 1800)
     }
@@ -59,7 +54,6 @@ impl Web {
         }
     }
 
-    /// A file to read as it comes, cut off at `most` bytes.
     pub fn open(&self, url: &str, most: u64) -> Result<Box<dyn std::io::Read>, String> {
         let r = self.0.get(url).call().map_err(|e| e.to_string())?;
         match r.status().as_u16() {
@@ -84,12 +78,10 @@ impl Web {
 
 pub struct Reply {
     pub code: u16,
-    /// Seconds to wait, when the server said so.
     pub wait: Option<u64>,
     pub body: Vec<u8>,
 }
 
-/// Text made safe to stand in an address.
 pub fn escape(s: &str) -> String {
     s.bytes().fold(String::new(), |mut out, b| {
         match b {

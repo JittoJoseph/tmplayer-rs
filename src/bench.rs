@@ -1,5 +1,5 @@
-//! `--bench <video>`: plays a file through the real window and measures every place a viewer
-//! takes it: windowed, moved to the other screen, fullscreen there, fullscreen back home.
+//! `--bench <video>`: plays a file through the real window and measures every place a viewer takes
+//! it: windowed, moved to the other screen, fullscreen there, fullscreen back home.
 
 use std::time::{Duration, Instant};
 
@@ -23,7 +23,6 @@ pub struct Bench {
     time: f64,
     cpu: f64,
     asked: Option<Instant>,
-    /// The next of [`JUMPS`], and the one on its way: since when, and to where.
     jump: usize,
     jumping: Option<(Instant, f64)>,
     pub done: bool,
@@ -36,7 +35,6 @@ const STEPS: &[(&str, usize, bool)] = &[
     ("fullscreen, main screen", 0, true),
 ];
 
-/// To the log as well, and never with a panic: a windowed program may have no one reading.
 fn say(line: String) {
     use std::io::Write;
     log::info!("{line}");
@@ -64,7 +62,6 @@ impl Bench {
         }
     }
 
-    /// How long the picture takes to go on after a jump to where nothing is on disk yet.
     fn jumps(&mut self, mpv: &Mpv) {
         let s = mpv.state();
         if s.duration <= 0.0 && self.at.elapsed() < Duration::from_secs(20) {
@@ -92,7 +89,6 @@ impl Bench {
         COUNTERS.iter().map(|c| mpv.get(c).and_then(|v| v.parse().ok()).unwrap_or(0)).collect()
     }
 
-    /// Called often from the event loop.
     pub fn tick(&mut self, window: &Window, mpv: &Mpv) {
         if self.done {
             return;
@@ -126,7 +122,6 @@ impl Bench {
             (self.at, self.settled, self.cpu) = (now, false, cpu_seconds());
             return;
         }
-        // The jump itself is judged apart from what follows it.
         let length = if self.settled { self.seconds } else { 1.5 };
         if now - self.at < Duration::from_secs_f64(length) {
             return;

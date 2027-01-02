@@ -1,14 +1,4 @@
 //! The window's picture, as two layers macOS itself puts together.
-//!
-//! ```text
-//!   winit's view
-//!     video layer  <- surfaces mpv's picture was drawn into, set by a thread of its own
-//!     UI layer     <- Metal, premultiplied alpha, filled by the UI thread
-//! ```
-//!
-//! The same as on Windows (`gfx.rs`) and for the same reasons: a video frame never leaves the
-//! graphics chip, and a slow UI frame cannot drop one. How mpv's picture gets there is in
-//! `video_mac.rs`.
 
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -33,7 +23,6 @@ use crate::video_mac::Video;
 
 type Result<T> = std::result::Result<T, String>;
 
-/// How mpv hands over its picture, and decodes it.
 pub const MPV_OPTIONS: &[(&str, &str)] = &[("vo", "libmpv"), ("input-media-keys", "no")];
 pub const HWDEC: &str = "videotoolbox,auto-safe";
 
@@ -77,7 +66,6 @@ pub struct Gfx {
     linear: Retained<ProtocolObject<dyn MTLSamplerState>>,
     nearest: Retained<ProtocolObject<dyn MTLSamplerState>>,
     textures: HashMap<TextureId, Tex>,
-    /// What the graphics chip was last given to do.
     last: Option<Retained<ProtocolObject<dyn MTLCommandBuffer>>>,
 }
 
@@ -126,7 +114,6 @@ impl Gfx {
         ui.setColorspace(space.as_deref());
         at_once(|| {
             root.setBackgroundColor(Some(&CGColor::new_srgb(0.0, 0.0, 0.0, 1.0)));
-            // Until mpv has drawn in a new size, its last picture fills the window, and keeps its shape.
             video.setContentsGravity(unsafe { kCAGravityResizeAspectFill });
             root.addSublayer(&video);
             root.addSublayer(ui.as_super());
@@ -151,12 +138,10 @@ impl Gfx {
         Ok(g)
     }
 
-    /// What mpv has to know before it starts: nothing, it is told with every picture.
     pub fn first_options(&self) -> Vec<(&'static str, String)> {
         vec![]
     }
 
-    /// Lets mpv draw. It has to know where to before the first video is opened.
     pub fn connect(&mut self, mpv: &Mpv) -> Result<()> {
         // The one before goes first: mpv draws for one at a time.
         self.player = None;
@@ -164,7 +149,6 @@ impl Gfx {
         Ok(())
     }
 
-    /// Its thread is told with the rest, in [`Gfx::resize`].
     pub fn tell_size(&self, _: &Mpv) {}
 
     pub fn on_screen(&mut self, monitor: &MonitorHandle) {
@@ -173,7 +157,6 @@ impl Gfx {
         }
     }
 
-    /// The window went out of sight, or came back.
     pub fn hidden(&mut self, hidden: bool) {
         if let Some(v) = &self.player {
             v.hidden(hidden);
@@ -198,19 +181,16 @@ impl Gfx {
         Ok(())
     }
 
-    /// Only ever called with 0 here: mpv has no surface of its own to hand over, and is to let go.
     pub unsafe fn set_video(&mut self, _: i64) -> Result<()> {
         self.player = None;
         at_once(|| unsafe { self.video.setContents(None) });
         Ok(())
     }
 
-    /// macOS fits the layer by itself.
     pub fn fit_video(&mut self) -> Result<()> {
         Ok(())
     }
 
-    /// Whether the UI layer is shown at all.
     pub fn show_ui(&mut self, shown: bool) -> Result<()> {
         if shown != self.ui_shown {
             self.ui_shown = shown;
@@ -228,7 +208,6 @@ impl Gfx {
         Ok(())
     }
 
-    /// Takes in what [`Gfx::paint`] would have, for a frame nobody will see.
     pub fn keep_textures(&mut self, delta: &TexturesDelta) -> Result<()> {
         self.set_textures(delta)?;
         for id in &delta.free {
@@ -270,7 +249,6 @@ impl Gfx {
         Ok(())
     }
 
-    /// The triangles of a frame, one after another, in memory the graphics chip reads.
     fn buffer<T>(&self, parts: impl Iterator<Item = *const [T]>, count: usize) -> Result<Retained<ProtocolObject<dyn MTLBuffer>>> {
         let b = self.device.newBufferWithLength_options((count * size_of::<T>()).max(16), MTLResourceOptions::StorageModeShared).ok_or("there is no room for a frame")?;
         let mut to = b.contents().as_ptr() as *mut T;
@@ -284,7 +262,6 @@ impl Gfx {
     }
 
     fn draw(&mut self, clear: egui::Color32, ppp: f32, primitives: &[ClippedPrimitive]) -> Result<()> {
-        // None while the window is hidden: there is nobody to draw for.
         let Some(drawable) = self.ui.nextDrawable() else { return Ok(()) };
         let meshes = || primitives.iter().filter_map(|p| if let Primitive::Mesh(m) = &p.primitive { Some((p.clip_rect, m)) } else { None });
         let vertices = self.buffer::<Vertex>(meshes().map(|(_, m)| &raw const m.vertices[..]), meshes().map(|(_, m)| m.vertices.len()).sum())?;
@@ -341,7 +318,6 @@ impl Gfx {
 impl Drop for Gfx {
     fn drop(&mut self) {
         self.player = None;
-        // The view stays when the graphics start over.
         at_once(|| {
             self.video.removeFromSuperlayer();
             self.ui.removeFromSuperlayer();

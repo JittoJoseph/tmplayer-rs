@@ -22,20 +22,14 @@ pub struct Settings {
     pub audio_languages: String,
     pub subtitle_languages: String,
     pub download_dir: String,
-    /// The viewer's own key for TMDB, which posters then come from directly.
     pub tmdb_key: String,
-    /// Posters and descriptions from the web.
     pub artwork: bool,
-    /// The viewer's own key for OpenSubtitles.
     pub subtitles_key: String,
-    /// x, y, width, height in pixels, and whether it was maximised.
     pub window: Option<(i32, i32, u32, u32, bool)>,
     pub chats: Sources,
-    /// Which chats they are is still to be asked.
     pub choose: bool,
 }
 
-/// Which chats the library is made from: all but some, or only some.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Sources {
@@ -135,7 +129,6 @@ pub struct Data {
     pub streamed: Vec<Streamed>,
     pub downloads: Vec<Download>,
     pub imported: bool,
-    /// My List: a title's key with one of its videos.
     pub list: BTreeMap<String, Listed>,
 }
 
@@ -179,18 +172,15 @@ impl Data {
         }
     }
 
-    /// How far a file was watched, in whichever chat it was opened.
     pub fn seen(&self, video: &Video) -> Option<&Watch> {
         self.watch.iter().filter(|(k, w)| w.video.same(video) || **k == video.key()).map(|(_, w)| w).max_by_key(|w| w.updated)
     }
 
-    /// Forgets that a file was watched, in every chat it is in.
     pub fn forget(&mut self, video: &Video) {
         let key = video.key();
         self.watch.retain(|k, w| *k != key && !w.video.same(video));
     }
 
-    /// Moves what is known of the same file in other chats to this one, so it is there once.
     fn bring_over(&mut self, video: &Video) {
         let key = video.key();
         if self.watch.iter().any(|(k, w)| *k != key && w.video.same(video)) {
@@ -200,7 +190,6 @@ impl Data {
         }
     }
 
-    /// Videos left part way, the latest first.
     pub fn unfinished(&self) -> Vec<&Watch> {
         let mut v: Vec<&Watch> = self.watch.values().filter(|w| !w.finished && w.position > 0.0).collect();
         v.sort_by_key(|w| std::cmp::Reverse(w.updated));
@@ -254,7 +243,6 @@ impl Store {
         self.0.data.lock()
     }
 
-    /// Changes the data and has it written soon.
     pub fn edit<T>(&self, f: impl FnOnce(&mut Data) -> T) -> T {
         let r = f(&mut self.0.data.lock());
         *self.0.dirty.lock() = true;
@@ -282,14 +270,12 @@ impl Inner {
     }
 }
 
-/// One value of the Android DataStore files the Kotlin app keeps its settings in.
 #[derive(Debug, PartialEq)]
 enum Pref {
     Text(String),
     Number(i64),
 }
 
-/// Reads those files: a protobuf map of names to typed values. Anything unexpected ends the read.
 fn preferences(b: &[u8]) -> HashMap<String, Pref> {
     fn varint(b: &[u8], i: &mut usize) -> Option<u64> {
         let mut r = 0u64;

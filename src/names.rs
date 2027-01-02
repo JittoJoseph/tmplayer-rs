@@ -1,7 +1,4 @@
 //! What a file's name and caption say about the video: its title, year, episode and quality.
-//!
-//! Names come from strangers, so nothing here can fail: a name that says nothing is a clip under
-//! its own words.
 
 use std::sync::LazyLock;
 
@@ -15,7 +12,6 @@ pub struct Name {
     pub year: Option<i32>,
     pub season: Option<u32>,
     pub episode: Option<u32>,
-    /// The last one, in a file that holds several.
     pub until: Option<u32>,
     pub episode_title: String,
     pub part: Option<u32>,
@@ -24,7 +20,6 @@ pub struct Name {
     pub source: Option<&'static str>,
     pub sound: Option<&'static str>,
     pub languages: Vec<&'static str>,
-    /// The name of a work, and not only of a file: worth a poster.
     pub known: bool,
 }
 
@@ -85,14 +80,12 @@ fn short(s: &str) -> &str {
     }
 }
 
-/// Letters set in another alphabet's clothes, which some captions are full of, and emoji, go.
 fn plain(s: &str) -> String {
     s.chars().filter(|c| c.is_ascii() || (c.is_alphanumeric() && !('\u{1D400}'..='\u{1D7FF}').contains(c)) || "\u{2019}\u{2026}".contains(*c)).collect()
 }
 
 fn trim(s: &str) -> String {
     let s = s.trim_matches(|c: char| c.is_whitespace() || "-_.,:;|~+&([{".contains(c));
-    // A closing bracket stays where its opening one does.
     let open = s.contains('(') || s.contains('[');
     let s = if open { s } else { s.trim_matches(|c: char| c.is_whitespace() || ")]}".contains(c)) };
     s.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -102,7 +95,6 @@ fn number(m: Option<regex::Match>) -> Option<u32> {
     m.and_then(|m| m.as_str().parse().ok())
 }
 
-/// One line of text taken apart.
 fn read(raw: &str) -> Name {
     let text = LEAD.replace(short(raw), "").into_owned();
     let text = tidy(&HANDLE.replace(&text, ""));
@@ -202,7 +194,6 @@ fn tags(text: &str, n: &mut Name) {
     }
 }
 
-/// What the name and the caption of a video say together. `seconds` and `size` are 0 when unknown.
 pub fn parse(file_name: &str, caption: &str, seconds: i64, size: u64) -> Name {
     let line = plain(caption).lines().map(str::trim).find(|l| l.chars().filter(|c| c.is_alphanumeric()).count() > 2).unwrap_or("").to_string();
     let line = LABEL.replace(line.trim_start_matches(|c: char| !c.is_alphanumeric() && !"[@(".contains(c)), "").into_owned();
@@ -212,7 +203,6 @@ pub fn parse(file_name: &str, caption: &str, seconds: i64, size: u64) -> Name {
     let mut n = read(file_name);
     let telling = |n: &Name| n.year.is_some() || n.episode.is_some();
     if !telling(&n) || junk(&stem) {
-        // Only a caption that reads like a name, not a story with a year in it.
         let c = read(&line);
         if telling(&c) && !c.title.is_empty() && c.title.len() < 80 && (HARD.is_match(&line) || c.episode.is_some()) {
             n = c;
@@ -229,7 +219,6 @@ pub fn parse(file_name: &str, caption: &str, seconds: i64, size: u64) -> Name {
         && heavy
         && (long && n.year.is_some() && (release || size > 300_000_000) || long && release && n.title.len() < 60 || episode && (seconds == 0 || seconds >= 4 * 60));
     if !n.known {
-        // A clip goes by what was written with it, unless its file has a name of its own.
         n.title = if junk(&stem) || stem.is_empty() {
             let t = caption.lines().map(str::trim).find(|l| l.chars().any(char::is_alphanumeric)).unwrap_or("");
             let t: String = t.chars().filter(|c| !matches!(*c as u32, 0x1F1E6..=0x1F1FF | 0x2600..=0x27BF | 0x1F300..=0x1FAFF | 0xFE0F | 0x200D)).collect();
@@ -249,7 +238,6 @@ const NUMBERS: &[(&str, &str)] = &[
     ("ii", "2"), ("iii", "3"), ("iv", "4"), ("vi", "6"), ("vii", "7"), ("viii", "8"), ("ix", "9"), ("and", ""), ("&", ""), ("the", ""),
 ];
 
-/// A title boiled down to what two spellings of it share.
 pub fn squash(title: &str) -> String {
     let mut out = String::new();
     let low: String = title
@@ -273,7 +261,6 @@ pub fn squash(title: &str) -> String {
     if out.is_empty() { low.chars().filter(|c| c.is_alphanumeric()).collect() } else { out }
 }
 
-/// How alike two squashed titles are, 0 to 1: the share of letter pairs they have in common.
 pub fn alike(a: &str, b: &str) -> f32 {
     if a == b {
         return 1.0;
@@ -295,7 +282,6 @@ pub fn alike(a: &str, b: &str) -> f32 {
 }
 
 impl Name {
-    /// The same for every copy and every episode of one work.
     pub fn key(&self) -> String {
         let t = squash(&self.title);
         match (self.show(), self.year) {
@@ -309,7 +295,6 @@ impl Name {
         self.season.is_some()
     }
 
-    /// "S1 E8", "S1 E8-9".
     pub fn code(&self) -> String {
         match (self.season, self.episode, self.until) {
             (Some(s), Some(e), Some(u)) => format!("S{s} E{e}-{u}"),
@@ -320,7 +305,6 @@ impl Name {
     }
 }
 
-/// Codes as files have them, the one to ask for first, and the names.
 const TONGUES: &[(&str, &str)] = &[
     ("en eng", "English"), ("ml mal", "Malayalam"), ("hi hin", "Hindi"), ("ta tam", "Tamil"), ("te tel", "Telugu"), ("kn kan", "Kannada"), ("bn ben", "Bengali"),
     ("mr mar", "Marathi"), ("gu guj", "Gujarati"), ("pa pan", "Punjabi"), ("ur urd", "Urdu"), ("ar ara", "Arabic"), ("bg bul", "Bulgarian"), ("ca cat", "Catalan"),
@@ -332,14 +316,12 @@ const TONGUES: &[(&str, &str)] = &[
     ("uk ukr", "Ukrainian"), ("vi vie", "Vietnamese"), ("zh chi zho yue cmn", "Chinese"),
 ];
 
-/// Every language there is a name for, with the code to ask for it by, in the order of their names.
 pub fn languages() -> Vec<(&'static str, &'static str)> {
     let mut all: Vec<_> = TONGUES.iter().map(|(c, n)| (c.split(' ').next().unwrap_or(c), *n)).collect();
     all.sort_by_key(|l| l.1);
     all
 }
 
-/// A language from its code, as files name it: "en", "eng" or "en-US".
 pub fn language(code: &str) -> String {
     let code = code.replace('_', "-");
     let (base, rest) = code.split_once('-').unwrap_or((&code, ""));

@@ -6,18 +6,14 @@ use super::*;
 const ROW: f32 = 84.0;
 const PICTURE: Vec2 = vec2(121.0, 68.0);
 
-/// What is looked at while it is open.
 #[derive(Default)]
 pub(super) struct Guide {
     season: u32,
-    /// The line the keys are at.
     at: usize,
     open: bool,
 }
 
 impl Screens {
-    /// Draws it when the player has it open. Returns the episode to play instead, and what plays
-    /// after what from there.
     pub(super) fn guide(&mut self, ui: &mut Ui, p: &mut Player) -> Option<(Arc<Video>, Vec<Arc<Video>>)> {
         let open = p.episodes();
         let t_in = motion::ease(ui.ctx(), egui::Id::unique("guide"), open, 0.24, 0.16);
@@ -35,7 +31,6 @@ impl Screens {
         let seasons: Vec<u32> = all.keys().map(|k| k.0).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
         let place = |s: u32| all.keys().filter(|k| k.0 == s).position(|k| (k.0, k.1) == (season, number));
 
-        // Where to scroll to: a line, and whether it goes to the middle.
         let mut go = None;
         if first {
             self.guide = Guide { season, at: place(season).unwrap_or(0), open };
@@ -114,7 +109,6 @@ impl Screens {
                         }
                     }
                 });
-                // The list goes on past a soft edge.
                 let (r, off) = (shown.inner_rect, shown.state.clamped_offset().y);
                 if off > 1.0 {
                     parts::fade(ui.painter(), Rect::from_min_size(r.min, vec2(r.width(), 22.0)), theme::SURFACE, Align2::CENTER_TOP);
@@ -126,7 +120,6 @@ impl Screens {
         });
         let (number_to, item, ..) = list.get(clicked.or(picked)?)?;
         p.close_menu();
-        // The one that plays goes on.
         ((self.guide.season, *number_to) != (season, number)).then(|| (item.video.clone(), t.queue(item)))
     }
 
@@ -134,8 +127,6 @@ impl Screens {
         self.guide = Guide { season, at: place.unwrap_or(0), open: true };
     }
 
-    /// The copy of an episode to play: the one that was begun, or the one most like what plays now.
-    /// With it how much of it was seen, whether all of it was, and its length.
     fn copy_for(&self, number: u32, copies: &[Item], queue: &[Arc<Video>]) -> (u32, Item, f32, bool, f64) {
         let begun = {
             let d = self.core.store.get();
@@ -199,7 +190,6 @@ struct Line<'a> {
     part: f32,
     seen: bool,
     length: f64,
-    /// It is the one that plays.
     on: bool,
     lit: bool,
 }
@@ -208,8 +198,6 @@ pub(super) fn season_name(s: u32) -> String {
     if s == 0 { "Specials".into() } else { format!("Season {s}") }
 }
 
-/// How long it is, or how much of it is left once it was begun. The file knows better than what was
-/// written about it.
 fn left(said: u32, length: f64, part: f32, seen: bool) -> String {
     let long = if length > 0.0 { (length / 60.0).round() as u32 } else { said };
     match long {

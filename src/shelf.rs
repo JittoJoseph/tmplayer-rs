@@ -18,20 +18,16 @@ pub struct Item {
 #[derive(Clone, Debug)]
 pub struct Title {
     pub key: String,
-    /// The name of the newest of its videos.
     pub name: Arc<Name>,
-    /// The newest first, with every message a file is in. What is shown goes by [`Title::copies`].
     pub items: Vec<Item>,
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct Shelf {
     pub titles: Vec<Arc<Title>>,
-    /// What is no title: a clip, a recording, a video from a friend.
     pub clips: Vec<Arc<Video>>,
 }
 
-/// What each message's name means, worked out once.
 #[derive(Default)]
 pub struct Names(HashMap<(i64, i64), Arc<Name>>);
 
@@ -44,7 +40,6 @@ impl Names {
     }
 }
 
-/// The chat with oneself, Saved Messages, once it is known.
 static SAVED: AtomicI64 = AtomicI64::new(0);
 
 pub fn set_saved(chat: i64) {
@@ -55,12 +50,10 @@ pub fn saved() -> i64 {
     SAVED.load(Ordering::Relaxed)
 }
 
-/// Of the same file in several chats the highest is shown: the one in Saved Messages, else the newest.
 fn rank(v: &Video, saved: i64) -> (bool, i64, i64) {
     (saved != 0 && v.chat == saved, v.date, v.message)
 }
 
-/// Each file once.
 fn once(mut items: Vec<Item>, saved: i64) -> Vec<Item> {
     items.sort_by_key(|i| Reverse(rank(&i.video, saved)));
     let mut had = HashSet::new();
@@ -68,7 +61,6 @@ fn once(mut items: Vec<Item>, saved: i64) -> Vec<Item> {
     items
 }
 
-/// A higher one is a better picture.
 fn quality(i: &Item) -> u8 {
     match i.name.quality.or_else(|| i.video.quality()) {
         Some("4K") => 5,
@@ -80,8 +72,6 @@ fn quality(i: &Item) -> u8 {
     }
 }
 
-/// Leaves out what is from a chat that is not wanted, unless that is all there is: a video the
-/// viewer began there still has a title.
 pub fn wanted(items: &mut Vec<Item>, from: &Sources) {
     if items.iter().any(|i| from.takes(i.video.chat)) {
         items.retain(|i| from.takes(i.video.chat));
@@ -125,7 +115,6 @@ fn gather_for(names: &mut Names, videos: &[Arc<Video>], saved: i64) -> Shelf {
             }
         }
     }
-    // A copy whose name has no year joins the one that has, when there is only one.
     for i in (0..titles.len()).rev() {
         if titles[i].name.show() || titles[i].name.year.is_some() {
             continue;
@@ -154,8 +143,6 @@ impl Title {
         &self.items[0]
     }
 
-    /// The copies of a single video, the best first; of a show, all its files. A file that is in
-    /// several chats is there once.
     pub fn copies(&self) -> Vec<Item> {
         self.copies_for(saved())
     }
@@ -166,8 +153,6 @@ impl Title {
         all
     }
 
-    /// Season and episode, each with its copies, the best first. A file without an episode number
-    /// stands at 0.
     pub fn episodes(&self) -> BTreeMap<(u32, u32), Vec<Item>> {
         let mut all: BTreeMap<(u32, u32), Vec<Item>> = BTreeMap::new();
         for i in self.copies() {
@@ -176,13 +161,10 @@ impl Title {
         all
     }
 
-    /// The last of its videos that was watched, if any was.
     pub fn watched<'a>(&self, d: &'a Data) -> Option<(&Item, &'a Watch)> {
         self.items.iter().filter_map(|i| Some((i, d.watch.get(&i.video.key())?))).max_by_key(|(_, w)| w.updated)
     }
 
-    /// What Play means: where it was left, else the episode after the last one seen, else the
-    /// first. The number is how much of it is behind the viewer, 0 to 1.
     pub fn next(&self, d: &Data) -> (Item, f32) {
         let last = self.watched(d);
         if let Some((i, w)) = &last {
@@ -202,10 +184,8 @@ impl Title {
         (after.or_else(|| all.iter().next()).expect("a title has a video").1[0].clone(), 0.0)
     }
 
-    /// Every episode in order, in the copy closest to `like`: what plays after what.
     pub fn queue(&self, like: &Item) -> Vec<Arc<Video>> {
         if !self.show() {
-            // The second disc follows the first.
             let parts = like.name.part.is_some();
             let mut all: Vec<Item> = self.copies().into_iter().filter(|i| parts && i.name.part.is_some() && quality(i) == quality(like)).collect();
             all.dedup_by_key(|i| i.name.part);
@@ -220,7 +200,6 @@ impl Title {
         if !self.show() {
             return self.items.iter().any(seen);
         }
-        // Of every message, also those not shown: it may have been watched from one of them.
         let mut all: HashMap<_, bool> = HashMap::new();
         for i in &self.items {
             *all.entry((i.name.season.unwrap_or(1), i.name.episode.unwrap_or(0))).or_default() |= seen(i);
@@ -290,7 +269,6 @@ mod tests {
             sent(1, 9, "a", name),
             sent(2, 8, "a", name),
             sent(ME, 3, "a", name),
-            // Another file, and two of which nothing is known to be the same.
             sent(2, 7, "b", "Night.Train.2020.720p.WEBRip.mkv"),
             sent(3, 6, "", "Night.Train.2020.480p.WEBRip.mkv"),
             sent(4, 5, "", "Night.Train.2020.480p.WEBRip.mkv"),
@@ -325,7 +303,6 @@ mod tests {
         let (next, part) = t.next(&d);
         assert_eq!((next.video.message, (part * 10.0).round()), (5, 3.0), "the one shown, from where the other was left");
         assert_eq!(d.seen(&new).unwrap().position, 300.0);
-        // Watched to its end in the other chat, it is left part way nowhere.
         d.note_position(&new, 990.0, 1000.0);
         assert!(d.unfinished().is_empty() && d.watch.len() == 1);
         assert_eq!(t.next(&d).0.video.message, 2);

@@ -1,7 +1,4 @@
 //! libmpv, loaded at run time, and the one thread that listens to it.
-//!
-//! The UI never waits for mpv: every command and property change is sent asynchronously, and what
-//! mpv reports back lands in [`State`], which the UI reads a copy of when it draws.
 
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::path::Path;
@@ -58,14 +55,12 @@ struct EventEndFile {
     error: c_int,
 }
 
-/// `mpv_render_param`.
 #[repr(C)]
 pub struct RenderParam {
     pub kind: c_int,
     pub data: *mut c_void,
 }
 
-/// `mpv_stream_cb_info`.
 #[repr(C)]
 pub struct StreamInfo {
     pub cookie: *mut c_void,
@@ -204,7 +199,6 @@ pub fn c(s: &str) -> CString {
     CString::new(s.replace('\0', "")).expect("no zero bytes")
 }
 
-/// What is watched, and how mpv hands it over.
 const WATCHED: &[(&str, c_int)] = &[
     ("time-pos", FORMAT_DOUBLE),
     ("duration", FORMAT_DOUBLE),
@@ -222,12 +216,9 @@ const WATCHED: &[(&str, c_int)] = &[
     ("chapter-list", FORMAT_STRING),
 ];
 
-/// Only for the numbers a viewer can ask to see; they never wake the UI.
 const STATS: &[&str] = &["video-format", "width", "height", "container-fps", "frame-drop-count", "decoder-frame-drop-count"];
 
 impl Mpv {
-    /// `wake` is called from mpv's thread when something the UI shows has changed. Its argument is
-    /// true for the clock alone, which ticks with every frame and need not redraw a hidden UI.
     pub fn new(
         natives: &Path,
         options: &[(&str, String)],
@@ -279,7 +270,6 @@ impl Mpv {
         self.inner.clone()
     }
 
-    /// The folder libmpv is in.
     pub fn natives(&self) -> &Path {
         &self.natives
     }
@@ -288,7 +278,6 @@ impl Mpv {
         self.state.lock().clone()
     }
 
-    /// Shows `time` as the place already, until mpv reports its own after a seek.
     pub fn expect(&self, time: f64) {
         self.state.lock().time = time;
     }
@@ -406,7 +395,6 @@ fn listen(inner: &Inner, state: &Mutex<State>, stop: &std::sync::atomic::AtomicB
 }
 
 impl EventProperty {
-    /// A property watched as a number, or as text.
     pub unsafe fn number(&self) -> Option<i64> {
         (!self.data.is_null() && self.format == FORMAT_INT64).then(|| unsafe { *(self.data as *const i64) })
     }
@@ -416,7 +404,6 @@ impl EventProperty {
     }
 }
 
-/// Takes one reported value. An absent one (format 0) falls back to what "nothing" means for it.
 unsafe fn property(s: &mut State, p: &EventProperty) -> bool {
     let name = unsafe { CStr::from_ptr(p.name) }.to_str().unwrap_or("");
     let has = !p.data.is_null();

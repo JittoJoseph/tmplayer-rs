@@ -15,17 +15,14 @@ use winit::window::{Window, WindowAttributes};
 
 pub use libloading::os::unix::Library;
 
-/// What Telegram is told.
 pub const SYSTEM: &str = "macOS";
 pub const MPV: &str = "libmpv.2.dylib";
 pub const TDLIB: &str = "libtdjson.dylib";
 
-/// Opens a library by full path. What it needs, it names by its place beside itself.
 pub fn load_library(path: &Path) -> Result<Library, String> {
     unsafe { Library::open(Some(path), RTLD_NOW | RTLD_LOCAL) }.map_err(|e| format!("{} could not be loaded: {e}", path.display()))
 }
 
-/// Where an installed copy has its libraries: `TMPlayer.app/Contents/Frameworks`.
 pub fn natives(exe: &Path) -> Option<PathBuf> {
     Some(exe.parent()?.parent()?.join("Frameworks"))
 }
@@ -34,17 +31,14 @@ fn library(name: &str) -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Library").join(name)
 }
 
-/// Settings, history and the session.
 pub fn home() -> PathBuf {
     library("Application Support").join("TMPlayer-rs")
 }
 
-/// What may be fetched again. Time Machine leaves this folder out.
 pub fn cache() -> PathBuf {
     library("Caches").join("TMPlayer-rs")
 }
 
-/// The other TMPlayer's folder, the one its files are in, and where else its settings may be.
 pub fn other_app() -> (PathBuf, PathBuf, PathBuf) {
     let old = library("Application Support").join("TMPlayer");
     (old.clone(), library("Caches").join("TMPlayer").join("cache"), old)
@@ -58,7 +52,6 @@ pub fn read_at(file: &File, buf: &mut [u8], at: u64) -> io::Result<usize> {
     std::os::unix::fs::FileExt::read_at(file, buf, at)
 }
 
-/// A file another program has can be opened here all the same: only its lock tells.
 pub fn is_held(_: &io::Error) -> bool {
     false
 }
@@ -70,7 +63,6 @@ unsafe extern "C" {
 }
 
 pub fn keep_screen_on(on: bool) {
-    /// What macOS gave for it, 0 for none.
     static HELD: AtomicU32 = AtomicU32::new(0);
     let old = HELD.swap(0, Ordering::Relaxed);
     if old != 0 {
@@ -88,7 +80,6 @@ pub fn keep_screen_on(on: bool) {
     }
 }
 
-/// Shows a folder, or a file in its folder, in Finder.
 pub fn reveal(path: &Path, select: bool) {
     let mut c = std::process::Command::new("/usr/bin/open");
     if select {
@@ -101,7 +92,6 @@ pub fn reveal(path: &Path, select: bool) {
     }
 }
 
-/// The processor time this program has had, for the benchmark.
 pub fn cpu_seconds() -> f64 {
     let mut u: libc::rusage = unsafe { std::mem::zeroed() };
     unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut u) };
@@ -109,36 +99,29 @@ pub fn cpu_seconds() -> f64 {
     s(u.ru_utime) + s(u.ru_stime)
 }
 
-/// Whether this user may change what is in a folder.
 pub fn writable(folder: &Path) -> bool {
     use std::os::unix::ffi::OsStrExt;
     let Ok(path) = std::ffi::CString::new(folder.as_os_str().as_bytes()) else { return false };
     unsafe { libc::access(path.as_ptr() as *const c_char, libc::W_OK) == 0 }
 }
 
-// The window.
-
-/// The window has the three buttons of every Mac window, and is pulled at its own edges.
 pub const OWN_FRAME: bool = false;
 
 /// Whether going back from a video ends fullscreen too. macOS takes its time to shrink the window, and
 /// would do it with the dark picture a video ends in. So the pages come up in fullscreen.
 pub const VIDEO_LEAVES_FULL: bool = false;
 
-/// How far from the top their middle is: where the bar has its own.
 const MIDDLE: f64 = 32.0;
 const LEFT: f64 = 22.0;
 
 pub fn going_full(_: bool) {}
 
-/// The artwork goes up to the edge, under a title bar that shows nothing but the three buttons.
 pub fn frame(look: WindowAttributes, _aside: bool) -> WindowAttributes {
     look.with_titlebar_transparent(true).with_title_hidden(true).with_fullsize_content_view(true)
 }
 
 pub fn framed(_: &Window) {}
 
-/// The view winit draws in.
 pub fn view(window: &Window) -> Option<&NSView> {
     match window.window_handle().ok()?.as_raw() {
         RawWindowHandle::AppKit(h) => Some(unsafe { h.ns_view.cast::<NSView>().as_ref() }),
@@ -146,7 +129,6 @@ pub fn view(window: &Window) -> Option<&NSView> {
     }
 }
 
-/// Whether "Reduce motion" is on in System Settings.
 pub fn calm() -> bool {
     NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
 }
@@ -158,12 +140,10 @@ pub fn show_buttons(window: &Window, shown: bool) {
     let all = [NSWindowButton::CloseButton, NSWindowButton::MiniaturizeButton, NSWindowButton::ZoomButton].map(|b| w.standardWindowButton(b));
     let [Some(close), Some(small), Some(zoom)] = all else { return };
     let full = window.fullscreen().is_some();
-    // In fullscreen they come down with the menu bar, which is macOS' own affair.
     static SHOWN: AtomicBool = AtomicBool::new(true);
     let shown = shown || full;
     if SHOWN.swap(shown, Ordering::Relaxed) != shown {
         for b in [&close, &small, &zoom] {
-            // With the app's own controls, which take about as long.
             b.animator().setAlphaValue(if shown { 1.0 } else { 0.0 });
         }
     }
@@ -189,22 +169,16 @@ pub fn show_buttons(window: &Window, shown: bool) {
     }
 }
 
-// What only Windows has a list for.
-
 pub fn say_open() {}
 
 pub fn say_version(_: &Path, _: &str) {}
-
-// Fonts.
 
 pub fn fonts() -> PathBuf {
     PathBuf::from("/System/Library/Fonts")
 }
 
 pub const TEXT_FONT: &str = "SFNS.ttf";
-/// Apple's icons are a font for Apple's own apps, so ours come along.
 pub const ICON_FONTS: &[&str] = &[];
-/// By a name of ours, for what the first font lacks.
 pub const OTHER_FONTS: &[(&str, &str)] = &[
     ("wide", "Supplemental/Arial Unicode.ttf"),
     ("malayalam", "Supplemental/Malayalam Sangam MN.ttc"),

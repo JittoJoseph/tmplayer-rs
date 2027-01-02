@@ -1,5 +1,5 @@
-//! What the titles have in common, as rows: by kind, by language, by how good they are said to
-//! be, and by what was watched here. All of it is worked out on this PC.
+//! What the titles have in common, as rows: by kind, by language, by how good they are said to be,
+//! and by what was watched here.
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -9,33 +9,26 @@ use crate::meta::Work;
 use crate::names::language;
 use crate::shelf::Title;
 
-/// A title with what is known of it.
 #[derive(Clone)]
 pub struct Entry {
     pub title: Arc<Title>,
     pub work: Option<Arc<Work>>,
-    /// When it was last watched, 0 for never.
     pub watched: u64,
     pub finished: bool,
 }
 
 #[derive(Clone, Debug)]
 pub struct Row {
-    /// Stays the same while the row's titles change.
     pub id: String,
     pub name: String,
-    /// Whether Browse has all of it, under the same name.
     pub whole: bool,
     pub titles: Vec<Arc<Title>>,
 }
 
-/// A row with fewer says little.
 const LEAST: usize = 5;
 const MOST: usize = 24;
-/// How many of a row are seen without moving it.
 const IN_SIGHT: usize = 8;
 
-/// The kinds as people look for them, each from one or more of TMDB's.
 const KINDS: &[(&str, &[&str])] = &[
     ("Action and adventure", &["Action", "Adventure"]),
     ("Comedies", &["Comedy"]),
@@ -58,24 +51,20 @@ fn in_kind(w: &Work, genres: &[&str]) -> bool {
     w.genres.iter().any(|g| genres.contains(&g.as_str()))
 }
 
-/// How good it is said to be, 0 to 1. A few votes count for little.
 fn quality(w: &Work) -> f32 {
     let votes = w.votes as f32;
     ((votes * w.rating + 60.0 * 6.0) / (votes + 60.0) / 10.0).clamp(0.0, 1.0)
 }
 
-/// The kinds there is something of.
 pub fn kinds(all: &[Entry]) -> Vec<String> {
     let has = |g: &[&str]| all.iter().filter_map(|e| e.work.as_deref()).any(|w| in_kind(w, g));
     KINDS.iter().filter(|(_, g)| has(g)).map(|k| k.0.to_string()).collect()
 }
 
-/// The languages two or more titles were made in, the most common first.
 pub fn tongues(all: &[Entry]) -> Vec<String> {
     languages(all).into_iter().filter(|(_, n)| *n >= 2).map(|(l, _)| language(&l)).collect()
 }
 
-/// What to look at of everything. Nothing chosen is all of it, and what is chosen counts together.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Pick {
     pub series: bool,
@@ -84,7 +73,6 @@ pub struct Pick {
 }
 
 impl Pick {
-    /// The choice that shows all of a row.
     pub fn of_row(name: &str) -> Pick {
         let name = name.to_string();
         match name.as_str() {
@@ -105,7 +93,6 @@ pub fn picked(all: &[Entry], pick: &Pick) -> Vec<Arc<Title>> {
     all.iter().filter(fits).map(|e| e.title.clone()).collect()
 }
 
-/// The languages there are, the most frequent first.
 fn languages(all: &[Entry]) -> Vec<(String, usize)> {
     let mut count: HashMap<&str, usize> = HashMap::new();
     for w in all.iter().filter_map(|e| e.work.as_ref()).filter(|w| !w.language.is_empty()) {
@@ -116,8 +103,6 @@ fn languages(all: &[Entry]) -> Vec<(String, usize)> {
     v
 }
 
-/// What the viewer leans to: each genre and language with a weight, the latest watched counting
-/// most. All weights of a kind add up to 1.
 struct Taste {
     genres: HashMap<String, f32>,
     languages: HashMap<String, f32>,
@@ -146,7 +131,6 @@ impl Taste {
     }
 }
 
-/// How much two works have in common; 0 when it is not enough to say so.
 pub fn kinship(a: &Work, b: &Work) -> f32 {
     let same = a.genres.iter().filter(|g| b.genres.contains(g)).count();
     if same == 0 || same < a.genres.len().min(2) {
@@ -157,14 +141,12 @@ pub fn kinship(a: &Work, b: &Work) -> f32 {
     same as f32 / either as f32 + tongue + if a.show == b.show { 0.1 } else { 0.0 } + quality(b) * 0.2
 }
 
-/// The rows under "Recently added". `all` has the newest first.
 pub fn arrange(all: &[Entry]) -> Vec<Row> {
     let known: Vec<(&Entry, &Work)> = all.iter().filter_map(|e| Some((e, e.work.as_deref()?))).collect();
     let mut watched: Vec<&Entry> = all.iter().filter(|e| e.watched > 0 && e.work.is_some()).collect();
     watched.sort_by_key(|e| Reverse(e.watched));
     let taste = Taste::of(&watched);
 
-    // A title already in sight in another row stands further back in this one.
     let mut shown: HashMap<String, usize> = HashMap::new();
     let mut make = |id: &str, name: &str, whole: bool, mut list: Vec<(f32, &Entry)>| -> Option<Row> {
         if list.len() < LEAST {
@@ -198,7 +180,6 @@ pub fn arrange(all: &[Entry]) -> Vec<Row> {
     rows.extend(make("series", SERIES, true, all.iter().enumerate().filter(|(_, e)| e.title.show()).map(|(i, e)| (-(i as f32), e)).collect()));
     rows.extend(make("best", "Highly rated", false, known.iter().filter(|(_, w)| w.votes >= 50 && w.rating >= 7.4).map(|(e, w)| (quality(w) * 3.0, *e)).collect()));
 
-    // Kinds the viewer leans to first, then the ones with most titles.
     let mut kinds: Vec<(f32, &str, Vec<(f32, &Entry)>)> = KINDS
         .iter()
         .map(|(name, genres)| {
@@ -208,7 +189,6 @@ pub fn arrange(all: &[Entry]) -> Vec<Row> {
         })
         .collect();
     kinds.sort_by(|a, b| b.0.total_cmp(&a.0));
-    // A language that half of everything is in makes no row of its own.
     let mut tongues = languages(all).into_iter().filter(|(_, n)| *n * 2 < known.len()).take(4);
     for (i, (_, name, list)) in kinds.into_iter().enumerate() {
         rows.extend(make(&format!("kind {name}"), name, true, list));
@@ -260,7 +240,6 @@ mod tests {
         assert_eq!(row(&rows, "tongue ml").unwrap().name, "Malayalam");
         assert!(row(&rows, "kind Music").is_none(), "nothing in it");
         assert!(row(&rows, "picks").is_none() && !rows.iter().any(|r| r.id.starts_with("because")), "nothing was watched");
-        // The same titles are not in sight in two rows when there are others.
         let sight = |id: &str| row(&rows, id).unwrap().titles.iter().take(4).map(|t| t.key.clone()).collect::<Vec<_>>();
         assert!(sight("kind Horror").iter().all(|k| !sight("kind Thrillers").contains(k)));
     }
@@ -288,7 +267,6 @@ mod tests {
         let n = |p: Pick| picked(&all, &p).len();
         let (romance, english) = (Pick::of_row("Romance"), Pick::of_row("English"));
         assert_eq!((n(Pick::default()), n(romance.clone()), n(english.clone()), n(Pick::of_row(SERIES))), (20, 8, 12, 0));
-        // Both at once is what the two have in common.
         let both = Pick { tongue: english.tongue.clone(), ..romance.clone() };
         let (a, b) = (picked(&all, &romance), picked(&all, &english));
         assert_eq!(n(both), a.iter().filter(|t| b.iter().any(|u| u.key == t.key)).count());

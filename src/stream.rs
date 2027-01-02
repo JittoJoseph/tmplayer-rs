@@ -1,13 +1,4 @@
 //! Plays a Telegram video while it downloads.
-//!
-//! mpv reads through callbacks. TDLib fills the file from whatever byte it is pointed at, one
-//! stretch at a time, and says how far it got. [`Hub`] remembers every stretch seen, so a jump to
-//! the index at the end of a file and back costs nothing twice, and [`Stream`] points TDLib at the
-//! next gap, a bounded distance ahead: a paused or abandoned video does not pull in its whole file.
-//!
-//! The pictures over the seek bar read the same file somewhere else. TDLib writes at one place
-//! only, so they get what is on disk, and borrow the download for a moment when playback has
-//! enough in reserve. A reader that runs dry takes it back at once.
 
 use std::collections::HashMap;
 use std::ffi::{c_char, c_int, c_void, CStr};
@@ -23,15 +14,11 @@ use crate::mpv::StreamInfo;
 use crate::td::{int, Td};
 
 const MB: u64 = 1024 * 1024;
-/// How much playing time is kept ahead on disk, within [`AHEAD_MIN`] and [`AHEAD_MAX`].
 const AHEAD_SECONDS: u64 = 180;
 const AHEAD_MIN: u64 = 48 * MB;
 const AHEAD_MAX: u64 = 512 * MB;
-/// For a video sent as a file, whose length Telegram does not know.
 const AHEAD_UNKNOWN: u64 = 96 * MB;
-/// A read this close behind the download waits for it instead of asking for a new one.
 const NEAR: u64 = MB;
-/// A request that got nothing is repeated after this long.
 const ASK_AGAIN: Duration = Duration::from_secs(4);
 const PRIORITY: i32 = 32;
 /// When nothing at all came for this long, the connections to Telegram are opened anew: TDLib can
@@ -39,14 +26,10 @@ const PRIORITY: i32 = 32;
 const SILENT: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 8000 });
 /// But not again this soon: on a slow account it would throw away what is on its way.
 const REOPEN_AGAIN: Duration = Duration::from_secs(300);
-/// What a look elsewhere asks for at a time: about one keyframe of a large video.
 const LOOK: u64 = 2 * MB;
-/// The longest it may keep the download.
 const LENT: Duration = Duration::from_secs(6);
-/// The share of the distance ahead that playback must have on disk for that: eleven seconds.
 const RESERVE: u64 = 16;
 
-/// The stretches of a file that are on disk, in order and never touching.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Ranges(Vec<(u64, u64)>);
 
@@ -68,7 +51,6 @@ impl Ranges {
         self.0.insert(at, (start, end));
     }
 
-    /// Where the stretch that holds `at` ends, or `at` itself when it is not on disk.
     pub fn end_from(&self, at: u64) -> u64 {
         self.0.iter().find(|&&(s, e)| s <= at && at < e).map_or(at, |r| r.1)
     }
@@ -80,12 +62,10 @@ pub struct FileState {
     pub path: String,
     pub complete: bool,
     pub active: bool,
-    /// Where TDLib is writing now: the stretch `[offset, offset + prefix)` is done.
     pub offset: u64,
     pub prefix: u64,
     pub downloaded: u64,
     pub ranges: Ranges,
-    /// Why the last request for this file failed, cleared by the next good news.
     pub error: Option<String>,
 }
 
@@ -117,12 +97,9 @@ impl FileState {
     }
 }
 
-/// What streaming asks of Telegram; the tests answer in its place.
 pub trait Source: Send + Sync {
     fn download(&self, file: i32, offset: u64, limit: u64, failed: Box<dyn FnOnce(String) + Send>);
-    /// How many bytes from `offset` are already on disk. Waits for the answer.
     fn on_disk(&self, file: i32, offset: u64) -> u64;
-    /// Opens the connections anew and lets go of a download that brings nothing.
     fn reopen(&self, _file: i32) {}
 }
 
@@ -133,7 +110,6 @@ impl Source for Td {
         self.then(request, move |a| {
             if let Err(e) = a {
                 log::debug!("file {file} from {} MB ended after {:.1} s: {} {}", offset >> 20, asked.elapsed().as_secs_f32(), e.code, e.message);
-                // Told later, it is how a whole download ended, which asking again takes care of.
                 if asked.elapsed() < Duration::from_secs(1) {
                     failed(e.message);
                 }
@@ -153,7 +129,6 @@ impl Source for Td {
     }
 }
 
-/// The state of every file something here is interested in.
 #[derive(Default)]
 pub struct Hub {
     files: Mutex<HashMap<i32, FileState>>,
@@ -161,21 +136,13 @@ pub struct Hub {
     /// Counts the news, so a reader that looked just before some arrived does not sleep on it.
     count: AtomicU64,
     source: Mutex<Option<Arc<dyn Source>>>,
-    /// The only file streaming may ask for. Locked while it asks.
     playing: Mutex<Option<i32>>,
-    /// When the connections were last opened anew for a video.
     reopened: Mutex<Option<Instant>>,
-    /// Since when the video that plays waits without a single new byte.
     dry: Mutex<Option<Instant>>,
-    /// The video that plays: its file, where it is read, and how far ahead it is kept.
     reading: Mutex<Option<(i32, u64, u64)>>,
-    /// Until when its download is lent to a look elsewhere.
     lent: Mutex<Option<Instant>>,
-    /// Counts the places looked at, so a read for one that nobody wants any more gives up.
     look: AtomicU64,
-    /// Whether the last of them was looked at for long enough to fetch something for it.
     earnest: AtomicBool,
-    /// Whether a read for a look was turned away, so what it shows may be of somewhere else.
     missed: AtomicBool,
 }
 
@@ -188,7 +155,6 @@ impl Hub {
         self.source.lock().clone()
     }
 
-    /// From now on this is the video that plays.
     pub fn start(&self, id: i32) {
         *self.playing.lock() = Some(id);
     }
@@ -203,17 +169,14 @@ impl Hub {
         *self.lent.lock() = None;
     }
 
-    /// Whether what plays comes from Telegram.
     pub fn streams(&self) -> bool {
         self.playing.lock().is_some()
     }
 
-    /// How long the video that plays has waited without a single new byte.
     pub fn silence(&self) -> Duration {
         self.dry.lock().map_or(Duration::ZERO, |t| t.elapsed())
     }
 
-    /// Returns whether it was time to.
     fn reopen(&self, source: &Arc<dyn Source>, id: i32) -> bool {
         let playing = self.playing.lock();
         let mut last = self.reopened.lock();
@@ -236,7 +199,6 @@ impl Hub {
         source.download(id, from, limit, Box::new(move |e| hub.fail(id, e)));
     }
 
-    /// Takes a TDLib `file` object, from an update or inside an answer.
     pub fn absorb(&self, file: &Value) {
         let Some(id) = file["id"].as_i64() else { return };
         let mut files = self.files.lock();
@@ -260,7 +222,6 @@ impl Hub {
         self.news.notify_all();
     }
 
-    /// Another place is to be looked at: reads for the last one end.
     pub fn look(&self) {
         self.earnest.store(false, Ordering::Release);
         self.look.fetch_add(1, Ordering::AcqRel);
@@ -268,7 +229,6 @@ impl Hub {
         self.tell();
     }
 
-    /// Whether a read for a look came back empty since this was last asked.
     pub fn missed(&self) -> bool {
         self.missed.swap(false, Ordering::AcqRel)
     }
@@ -279,7 +239,6 @@ impl Hub {
         self.tell();
     }
 
-    /// Whether playback can do without the download for a moment.
     fn spare(&self, id: i32, state: &FileState) -> bool {
         let Some((_, pos, ahead)) = self.reading.lock().filter(|r| r.0 == id) else { return true };
         let end = state.ranges.end_from(pos);
@@ -290,7 +249,6 @@ impl Hub {
         self.lent.lock().is_some_and(|until| until > Instant::now())
     }
 
-    /// The look is over: the download goes back to where playback needs it.
     pub fn give_back(self: &Arc<Self>, id: i32) {
         if self.lent.lock().take().is_none() {
             return;
@@ -317,7 +275,6 @@ pub struct Stream {
     size: u64,
     ahead: u64,
     cancelled: AtomicBool,
-    /// It looks elsewhere in a video that plays, and must not get in its way.
     aside: bool,
     at: Mutex<Cursor>,
 }
@@ -329,7 +286,6 @@ struct Cursor {
     asked: Option<(u64, Instant)>,
     looked: Option<(u64, Instant)>,
     failures: u32,
-    /// A file TDLib counts on that is not there: emptied by hand, or by the other app.
     gone: Option<String>,
 }
 
@@ -470,7 +426,6 @@ impl Stream {
         }
     }
 
-    /// Waits for news of any file since `seen`, or for `longest`.
     fn pause(&self, seen: Option<u64>, longest: Duration) {
         let mut files = self.hub.files.lock();
         if seen.is_some_and(|n| n != self.hub.count.load(Ordering::Acquire)) {
@@ -489,10 +444,7 @@ impl Stream {
         crate::os::read_at(&at.file.as_ref().expect("just opened").1, &mut buf[..n], at.pos)
     }
 
-    /// Has the download come to `pos` for a look, if playback can spare it. Returns whether to
-    /// go on waiting.
     fn borrow(&self, state: &FileState, pos: u64, since: &mut Option<Instant>) -> bool {
-        // A pointer on its way along the bar fetches nothing.
         if !self.hub.earnest.load(Ordering::Acquire) {
             return true;
         }
@@ -511,7 +463,6 @@ impl Stream {
             return true;
         };
         let refused = state.error.is_some() && begun.elapsed() > Duration::from_millis(300);
-        // Not lent any more: playback took it back, or it was long enough.
         let on = !refused && self.hub.is_lent();
         if !on {
             log::debug!("the look at {} MB ends after {} ms: {:?}", pos >> 20, begun.elapsed().as_millis(), state.error);
@@ -519,7 +470,6 @@ impl Stream {
         on
     }
 
-    /// Points TDLib at `pos`, unless it is about to get there by itself.
     fn want(&self, at: &mut Cursor, state: &FileState, pos: u64) {
         let front = state.offset + state.prefix;
         let coming = state.active && state.offset <= pos && pos <= front + NEAR;
@@ -527,12 +477,10 @@ impl Stream {
         if state.complete || coming || waiting && !self.hub.is_lent() {
             return;
         }
-        // Running dry goes before any look elsewhere.
         *self.hub.lent.lock() = None;
         self.ask(at, pos);
     }
 
-    /// With less than half the distance ahead left, asks for the next stretch.
     fn look_ahead(&self, at: &mut Cursor, state: &FileState, pos: u64, end: u64) {
         if state.complete || end >= self.size || end - pos >= self.ahead / 2 || self.hub.is_lent() {
             return;
@@ -552,7 +500,6 @@ impl Stream {
     }
 }
 
-/// The address mpv opens a video by.
 pub fn url(id: i32, seconds: i64) -> String {
     format!("tg://{id}/{}", seconds.max(0))
 }
@@ -578,7 +525,6 @@ pub unsafe extern "C" fn cb_open(user: *mut c_void, uri: *mut c_char, info: *mut
     unsafe { open(user, uri, info, false) }
 }
 
-/// The same for a look elsewhere in it.
 pub unsafe extern "C" fn cb_open_aside(user: *mut c_void, uri: *mut c_char, info: *mut StreamInfo) -> c_int {
     unsafe { open(user, uri, info, true) }
 }
@@ -619,7 +565,6 @@ mod tests {
         (i * 31 % 251) as u8
     }
 
-    /// A Telegram that downloads in steps, on its own thread, into a real file.
     struct Fake {
         /// Weak, because the hub holds this: otherwise neither goes, and the file stays for good.
         hub: Weak<Hub>,
@@ -628,7 +573,6 @@ mod tests {
         asks: Mutex<Vec<(u64, u64)>>,
         job: Arc<Mutex<u64>>,
         refuse: bool,
-        /// It says that it downloads, and sends nothing.
         silent: AtomicBool,
     }
 
@@ -652,7 +596,6 @@ mod tests {
 
     impl Drop for Fake {
         fn drop(&mut self) {
-            // With the job locked, so a download that is only starting does not bring it back.
             let mut job = self.job.lock();
             *job += 1;
             let _ = std::fs::remove_file(&self.path);
@@ -700,7 +643,6 @@ mod tests {
             });
         }
         fn on_disk(&self, _: i32, _: u64) -> u64 {
-            // TDLib goes by what it wrote down, also when the file is gone.
             if self.path.exists() { 0 } else { 1000 }
         }
         fn reopen(&self, _: i32) {
@@ -796,14 +738,12 @@ mod tests {
         let s = Stream::open(&hub, 7, 7200, false).unwrap();
         hub.stop();
         hub.start(8);
-        // mpv has not heard yet that it is over, and reads on.
         std::thread::scope(|t| {
             let r = t.spawn(|| s.read(&mut [0; 16]));
             std::thread::sleep(Duration::from_millis(600));
             s.cancel();
             assert_eq!(r.join().unwrap(), -1);
         });
-        // A look that ends only now gives the download back.
         *hub.reading.lock() = Some((7, 0, AHEAD_MIN));
         *hub.lent.lock() = Some(Instant::now() + LENT);
         hub.give_back(7);
@@ -870,25 +810,21 @@ mod tests {
         let aside = Stream::open(&hub, 7, 7200, true).unwrap();
         hub.look();
         aside.seek(far as i64);
-        // Nothing is fetched for a place the pointer only passed.
         std::thread::scope(|t| {
             let r = t.spawn(|| aside.read(&mut [0; 16]));
             std::thread::sleep(Duration::from_millis(30));
             assert!(fake.asks.lock().iter().all(|a| a.0 < far));
-            // Again and again: on a busy PC the read may only begin after the first.
             while !r.is_finished() {
                 hub.look();
                 std::thread::sleep(Duration::from_millis(5));
             }
             assert_eq!(r.join().unwrap(), -1, "and the next place ends the wait for it");
         });
-        // With enough in reserve it is, and after that the download goes on where it was.
         let from = Instant::now();
         while hub.get(7).unwrap().ranges.end_from(0) < AHEAD_MIN && from.elapsed() < Duration::from_secs(20) {
             std::thread::sleep(Duration::from_millis(5));
         }
         hub.look_in_earnest();
-        // A busy disk can take longer than a look may. The app looks again then, and so does this.
         while aside.read(&mut [0; 16]) < 0 && from.elapsed() < Duration::from_secs(30) {}
         aside.seek(far as i64);
         assert_eq!(read_exactly(&aside, 1000), (far..far + 1000).map(byte).collect::<Vec<_>>());

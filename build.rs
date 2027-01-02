@@ -1,5 +1,4 @@
 //! Bakes the Telegram API pair in, from the environment or the git-ignored `local.properties`.
-//! Without one the app still builds, and says at start what is missing.
 
 fn main() {
     // A file that is not there counts as changed, and everything would be built again every time. On

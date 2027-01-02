@@ -3,7 +3,6 @@
 use super::*;
 use crate::rows::Row;
 
-/// Something to go on with.
 #[derive(Clone)]
 struct Next {
     title: Option<Arc<Title>>,
@@ -24,14 +23,11 @@ pub struct State {
     pub stale: bool,
     made: Option<(Instant, usize)>,
     rows: Arc<Rows>,
-    /// How many titles there were, and how many of them were known, when the rows were put
-    /// together and when they were last looked at.
     arranged: (usize, usize),
     had: (usize, usize),
     now: String,
     last: String,
     since: Instant,
-    /// The viewer chose one: it stays longer.
     held: bool,
 }
 
@@ -48,7 +44,6 @@ const ON_STAGE: usize = 7;
 impl Screens {
     fn make_rows(&mut self, shelf: &Arc<Shelf>) -> Rows {
         let core = self.core.clone();
-        // Left part way, and the episode after one seen to its end.
         let (left, done): (Vec<_>, Vec<_>) = {
             let d = core.store.get();
             let left = d.unfinished().into_iter().take(40).map(|w| (w.video.clone(), w.position, w.duration, w.updated)).collect();
@@ -78,7 +73,6 @@ impl Screens {
 
         let all = self.entries();
         let have = (all.len(), all.iter().filter(|e| e.work.is_some()).count());
-        // While many are still being looked up, the rows are not put together anew for each.
         let much = have.1.abs_diff(self.home.arranged.1) >= 40 || self.home.arranged.1 == 0;
         let more = if self.home.stale || have != self.home.arranged && (much || have == self.home.had) {
             self.home.arranged = have;
@@ -197,13 +191,11 @@ impl Screens {
         resp
     }
 
-    /// The large picture at the top of Home, which goes from one title to the next by itself.
     fn stage(&mut self, ui: &mut Ui, f: &mut Flow, recent: &[Arc<Title>], loading: bool) {
         let tall = ui.clip_rect().height();
         let base = (tall * 0.78).clamp(400.0, 1100.0);
         let mut cast: Vec<(Arc<Title>, Arc<Work>)> = vec![];
         let mut waiting = loading && recent.is_empty();
-        // What was seen to its end has had its turn.
         let fresh: Vec<&Arc<Title>> = {
             let d = self.core.store.get();
             recent.iter().filter(|t| !t.finished(&d)).take(14).collect()
@@ -219,7 +211,6 @@ impl Screens {
             }
         }
         if cast.is_empty() {
-            // Nothing to show on it: the rows start right under the bar.
             f.y += if waiting { base } else { TOP + 34.0 };
             return;
         }
@@ -246,7 +237,6 @@ impl Screens {
         let before = cast.iter().find(|(t, _)| t.key == self.home.last).map(|(_, w)| w.backdrop.clone()).unwrap_or_default();
         let (title, work) = cast[at].clone();
         self.scene(ui, f, &[(&before, if t < 1.0 { 1.0 } else { 0.0 }), (&work.backdrop, t)], base);
-        // The next one is fetched before its turn.
         let after = cast[(at + 1) % cast.len()].1.backdrop.clone();
         self.backdrop(&after, f.width * ui.ctx().pixels_per_point());
 
@@ -312,14 +302,11 @@ impl Screens {
         }
     }
 
-    /// Wide pictures over each other at the top of a page, melting into it at the foot and on the
-    /// side where the words are.
     pub(super) fn scene(&mut self, ui: &mut Ui, f: &Flow, art: &[(&str, f32)], base: f32) {
         let full = Rect::from_min_size(f.origin - vec2(0.0, f.rise), vec2(f.width, parts::whole(ui, (f.width * 9.0 / 16.0).min(base * 1.22).max(base))));
         if !full.intersects(f.screen) {
             return;
         }
-        // Leaving slower than the page gives it depth.
         let gone = (f.screen.top() - f.origin.y).max(0.0);
         let pic = full.translate(vec2(0.0, gone * 0.35));
         let p = ui.painter().clone();
@@ -331,7 +318,6 @@ impl Screens {
             }
             let have = self.backdrop(name, f.width * ui.ctx().pixels_per_point());
             if let Some((tex, tint)) = have {
-                // A picture that arrives late comes in softly too.
                 let t = ui.ctx().animate_bool_with_time(ui.scope_id().with(("art", *name)), true, 0.4);
                 parts::cover(ui, pic, &tex, CornerRadius::ZERO, Color32::WHITE.gamma_multiply(alpha * t));
                 self.tint = tint;
@@ -342,19 +328,15 @@ impl Screens {
         ui.set_clip_rect(old);
         let side = Rect::from_min_size(full.min, vec2(full.width() * 0.72, full.height()));
         parts::fade(&p, side, f.ground.gamma_multiply(0.9), Align2::LEFT_CENTER);
-        // Twice, so it is deep behind the words and gone soon after: a snow field has to carry them too.
         parts::fade(&p, Rect::from_min_size(full.min, vec2(full.width() * 0.62, full.height())), f.ground.gamma_multiply(0.5), Align2::LEFT_CENTER);
         let foot = Rect::from_min_max(pos2(full.left(), full.top() + full.height() * 0.38), full.max);
         parts::fade(&p, foot, f.ground, Align2::CENTER_BOTTOM);
         parts::fade(&p, Rect::from_min_size(full.min, vec2(full.width(), 130.0)), Color32::from_black_alpha(120), Align2::CENTER_TOP);
     }
 
-    /// A title's own lettering when there is a picture of it, else its name, standing on `at`.
-    /// Returns its height.
     pub(super) fn sign(&mut self, ui: &Ui, at: egui::Pos2, name: &str, d: Option<&crate::meta::Details>, width: f32, alpha: f32) -> f32 {
         if let Some(d) = d.filter(|d| !d.logo.is_empty()) {
             let Some((tex, _)) = self.images.web(&d.logo, "w500") else { return 0.0 };
-            // The same area for every shape, so a long one is not tiny and a square one not huge.
             let most = vec2(width.min(440.0), 168.0);
             let h = (46_000.0 / d.logo_shape).sqrt().min(most.y).min(most.x / d.logo_shape);
             let size = vec2(h * d.logo_shape, h);
@@ -368,8 +350,6 @@ impl Screens {
         h
     }
 
-    /// Year, length and kind; with `all_of_it` also how good it is said to be,
-    /// who it is for and how sharp it is.
     pub(super) fn facts(&mut self, ui: &Ui, at: egui::Pos2, t: &Title, w: Option<&Work>, d: Option<&crate::meta::Details>, all_of_it: bool) {
         let p = ui.painter();
         let mut x = at.x;
@@ -398,7 +378,6 @@ impl Screens {
         }
         let mut tags: Vec<String> = d.map(|d| d.certificate.clone()).filter(|c| !c.is_empty()).into_iter().collect();
         let best = t.copies();
-        // With more than one copy the button that chooses between them says it.
         if !t.show() && best.len() == 1 {
             tags.extend(best[0].name.quality.or_else(|| best[0].video.quality()).map(String::from));
             tags.extend(best[0].name.hdr.then(|| "HDR".into()));
@@ -413,7 +392,6 @@ impl Screens {
     }
 }
 
-/// The words on the button that plays a title.
 pub(super) fn play_words(t: &Title, next: &Item, place: f32) -> String {
     let verb = if place > 0.0 { "Resume" } else { "Play" };
     if t.show() { format!("{verb} {}", next.name.code()) } else { verb.into() }

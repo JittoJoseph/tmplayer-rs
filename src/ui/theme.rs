@@ -1,4 +1,4 @@
-//! The look: a dark room lit by the artwork. Manrope for words, Windows' own icons.
+//! The look: a dark room lit by the artwork.
 
 use egui::{Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke};
 
@@ -6,7 +6,6 @@ use crate::os;
 
 pub const BACK: Color32 = Color32::from_rgb(11, 11, 14);
 pub const PANEL: Color32 = Color32::from_rgb(27, 27, 33);
-/// What menus lie on.
 pub const SURFACE: Color32 = Color32::from_rgb(29, 29, 32);
 pub const RAISED: Color32 = Color32::from_rgb(42, 42, 50);
 pub const LINE: Color32 = Color32::from_rgb(48, 48, 56);
@@ -15,13 +14,11 @@ pub const SOFT: Color32 = Color32::from_rgb(190, 190, 200);
 pub const FAINT: Color32 = Color32::from_rgb(150, 150, 162);
 pub const ACCENT: Color32 = Color32::from_rgb(121, 208, 245);
 pub const NEW: Color32 = Color32::from_rgb(245, 165, 36);
-/// Words on a white button.
 pub const INK: Color32 = Color32::from_rgb(14, 14, 18);
 pub const BAD: Color32 = Color32::from_rgb(255, 128, 128);
 
 pub const ROUND: CornerRadius = CornerRadius::same(10);
 
-/// A see-through surface over artwork.
 pub fn glass(strength: f32) -> Color32 {
     Color32::from_rgba_unmultiplied(20, 20, 26, (strength.clamp(0.0, 1.0) * 255.0) as u8)
 }
@@ -93,9 +90,7 @@ pub fn apply(ctx: &egui::Context) {
     };
     let text = load("text", &[os::TEXT_FONT]);
     let icons = cfg!(not(windows)) || load("icons", os::ICON_FONTS);
-    // Names in other scripts, whichever of these the system has.
     let others: Vec<&str> = os::OTHER_FONTS.iter().filter(|(n, f)| load(n, &[f])).map(|(n, _)| *n).collect();
-    // The same icons at the same places, for a system without them.
     #[cfg(not(windows))]
     fonts.font_data.insert("icons".into(), FontData::from_static(include_bytes!("../../assets/fonts/icons.ttf")).into());
     let base = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();

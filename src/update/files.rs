@@ -1,6 +1,4 @@
 //! Windows: a folder with the program and its libraries, each of which is replaced by itself.
-//!
-//! A release has the program alone beside the whole package, since most versions change nothing else.
 
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
@@ -11,7 +9,6 @@ use super::{clear, copy, newer, plain, read, rename, Entry, List, Place, Source,
 pub const LIST: &str = "update.json";
 pub const EXE: &str = "TMPlayer.exe";
 
-/// One program, and libraries beside it. Nothing with a name that leads elsewhere.
 pub fn sensible(list: &List) -> bool {
     let known = |p: &str| p == EXE || p.strip_prefix("natives/").is_some_and(|n| plain(n) && n.to_ascii_lowercase().ends_with(".dll"));
     list.files.len() < 200 && list.files.iter().filter(|e| e.path == EXE).count() == 1 && list.files.iter().all(|e| known(&e.path))
@@ -23,7 +20,6 @@ fn same(file: &Path, e: &Entry) -> bool {
 }
 
 impl Place {
-    /// Or why this copy does not update itself.
     pub fn here() -> Result<Place, &'static str> {
         let exe = std::env::current_exe().unwrap_or_default();
         let root = exe.parent().unwrap_or(Path::new(""));
@@ -31,7 +27,6 @@ impl Place {
         installed.then(|| Place { root: root.into(), work: root.join(".update") }).ok_or(NOT_INSTALLED)
     }
 
-    /// The list of the version that is ready, with every file of it there and right.
     pub fn waiting(&self, key: &str, now: &str) -> Option<(Vec<u8>, List)> {
         let bytes = fs::read(self.work("ready.json")).ok()?;
         let list = read(&bytes, key).ok().filter(|l| newer(&l.version, now))?;
@@ -39,7 +34,6 @@ impl Place {
         all.then_some((bytes, list))
     }
 
-    /// Puts the version that is ready in place. Says which, or that there is none.
     pub fn install(&self, key: &str, now: &str) -> Result<Option<String>, String> {
         if !self.work("ready.json").exists() {
             return Ok(None);
@@ -101,8 +95,6 @@ impl Place {
     }
 }
 
-/// Fetches what differs from what is installed: mostly the program alone, and the whole package
-/// when a library changed. Says whether anything does.
 pub fn prepare(place: &Place, source: &Source, bytes: &[u8], list: &List, mut part: impl FnMut(f32)) -> Result<bool, String> {
     let changed: Vec<&Entry> = list.files.iter().filter(|e| !same(&place.root.join(&e.path), e)).collect();
     if changed.is_empty() {
@@ -170,7 +162,6 @@ mod tests {
     }
 
     impl Test {
-        /// Version 1.0.0, installed.
         fn new(name: &str) -> Test {
             let d = std::env::temp_dir().join(format!("tmplayer-update-{name}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&d);
@@ -239,7 +230,6 @@ mod tests {
     #[test]
     fn an_update_is_fetched_and_put_in_place() {
         let t = Test::new("whole");
-        // The program alone: the package is not even looked at.
         let r = t.release("1.1.0", "program 2", "library 1");
         fs::remove_file(t.shelf.join("p.zip")).unwrap();
         assert_eq!(t.prepare(&r), Ok(true));
@@ -249,7 +239,6 @@ mod tests {
         assert_eq!(t.place.install(&t.public, "1.1.0"), Ok(None));
         assert_eq!(t.prepare(&r), Ok(false), "nothing more to fetch");
         t.place.settle();
-        // A library too: from the package.
         let r = t.release("1.2.0", "program 3", "library 3");
         assert_eq!(t.prepare(&r), Ok(true));
         assert_eq!(t.place.install(&t.public, "1.1.0"), Ok(Some("1.2.0".into())));
@@ -265,12 +254,10 @@ mod tests {
         fs::write(t.shelf.join(EXE), "program 2 and more").unwrap();
         assert!(t.prepare(&r).is_err());
         assert_eq!(t.place.install(&t.public, "1.0.0"), Ok(None));
-        // Changed on this PC, after it was fetched.
         let r = t.release("1.1.0", "program 2", "library 1");
         assert_eq!(t.prepare(&r), Ok(true));
         fs::write(t.place.work("new").join(EXE), "program Y").unwrap();
         assert_eq!(t.place.install(&t.public, "1.0.0"), Ok(None));
-        // An older one never replaces a newer one.
         let r = t.release("1.1.0", "program 2", "library 1");
         assert_eq!(t.prepare(&r), Ok(true));
         assert_eq!(t.place.install(&t.public, "1.1.0"), Ok(None));
@@ -295,7 +282,6 @@ mod tests {
         let t = Test::new("used");
         let r = t.release("1.1.0", "program 2", "library 2");
         assert_eq!(t.prepare(&r), Ok(true));
-        // Open without leave to rename: the whole update is undone.
         use std::os::windows::fs::OpenOptionsExt;
         let hold = fs::OpenOptions::new().read(true).share_mode(1).open(t.place.root.join(EXE)).unwrap();
         assert!(t.place.install(&t.public, "1.0.0").is_err());

@@ -37,7 +37,6 @@ pub struct Td {
 }
 
 impl Td {
-    /// Loads TDLib and starts its receiving thread, which hands every update to `on_update`.
     pub fn start(natives: &Path, log: &Path, on_update: impl Fn(&Arc<Td>, Value) + Send + 'static) -> Result<Arc<Td>, String> {
         let lib = os::load_library(&natives.join(os::TDLIB))?;
         let loud = log::log_enabled!(log::Level::Debug);
@@ -49,7 +48,6 @@ impl Td {
             let execute: unsafe extern "C" fn(*const c_char) -> *const c_char = *lib.get(b"td_execute\0").map_err(missing)?;
             for request in [
                 json!({"@type": "setLogVerbosityLevel", "new_verbosity_level": if loud { 2 } else { 1 }}),
-                // What became of each request, which TDLib tells nowhere else.
                 json!({"@type": "setLogTagVerbosityLevel", "tag": "net_query", "new_verbosity_level": if loud { 4 } else { 1 }}),
                 json!({"@type": "setLogTagVerbosityLevel", "tag": "file_loader", "new_verbosity_level": if loud { 4 } else { 1 }}),
                 json!({"@type": "setLogStream", "log_stream": {"@type": "logStreamFile", "path": log.to_string_lossy(), "max_file_size": if loud { 50_000_000 } else { 2_000_000 }, "redirect_stderr": false}}),
@@ -69,7 +67,6 @@ impl Td {
                 .name("tdlib".into())
                 .spawn(move || me.receive(receive, on_update))
                 .map_err(|e| e.to_string())?;
-            // The first request is what makes TDLib start talking.
             td.send(json!({"@type": "getOption", "name": "version"}));
             Ok(td)
         }
@@ -105,7 +102,6 @@ impl Td {
         }
     }
 
-    /// Asks and forgets the answer.
     pub fn send(&self, request: Value) {
         if let Ok(text) = CString::new(request.to_string()) {
             unsafe { (self.send)(self.client, text.as_ptr()) }

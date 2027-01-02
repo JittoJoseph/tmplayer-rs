@@ -1,12 +1,5 @@
 //! Updates from GitHub: looked for and fetched in the background, put in place when the app starts
 //! or when the viewer says so.
-//!
-//! A release has a list of its files with their hashes, signed with a key that is not on GitHub's
-//! pages. Nothing is fetched, kept or put in place that the list does not name. Both systems let a
-//! running program be renamed, so no helper and no installer is needed: what is there moves to
-//! `old`, and back again when the new version does not get as far as its window.
-//!
-//! What a release is made of, and how it goes in, is [`files`] on Windows and [`bundle`] on macOS.
 
 use std::fs::{self, File};
 use std::io::{Read, Write};
@@ -32,24 +25,18 @@ use bundle::{prepare, sensible, LIST};
 #[cfg(windows)]
 use files::{prepare, sensible, LIST};
 
-/// Said of a copy that did not come from a release.
 const NOT_INSTALLED: &str = "A build of your own, which does not update itself.";
 const RELEASES: &str = "https://github.com/JittoJoseph/tmplayer-rs/releases";
 const KEY: &str = include_str!("../assets/update.pub");
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-/// Between two looks, and after one that failed.
 const EVERY: Duration = Duration::from_secs(6 * 3600);
 const AGAIN: Duration = Duration::from_secs(20 * 60);
-/// A new version that ran this long is a good one.
 const SETTLED: Duration = Duration::from_secs(8);
-/// How often a new version may fail to get that far.
 const TRIES: u32 = 2;
-/// No file of a release is larger.
 const LARGEST: u64 = 300 << 20;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum State {
-    /// Why this copy does not update itself.
     Off(&'static str),
     Checking,
     Latest,
@@ -98,12 +85,10 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// A plain file name, which leads nowhere else.
 fn plain(name: &str) -> bool {
     !name.is_empty() && name.len() < 100 && !name.starts_with('.') && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.+".contains(&b))
 }
 
-/// The list of a release, if it is signed and makes sense.
 fn read(bytes: &[u8], key: &str) -> Result<List, String> {
     let s: Signed = serde_json::from_slice(bytes).map_err(|_| "the list of the release cannot be read")?;
     let (key, signature) = unhex(key).zip(unhex(&s.signature)).ok_or("the signature cannot be read")?;
@@ -114,7 +99,6 @@ fn read(bytes: &[u8], key: &str) -> Result<List, String> {
     fine.then_some(list).ok_or_else(|| "the list of the release makes no sense".into())
 }
 
-/// Copies what `e` describes and nothing else.
 fn copy(from: &mut dyn Read, to: &mut dyn Write, e: &Entry, mut done: impl FnMut(u64)) -> Result<(), String> {
     let mut hash = Context::new(&SHA256);
     let mut block = vec![0; 1 << 18];
@@ -160,7 +144,6 @@ fn clear(folder: &Path) -> Result<(), String> {
     }
 }
 
-/// Where TMPlayer is installed, and the folder where updates wait.
 #[derive(Clone)]
 struct Place {
     root: PathBuf,
@@ -191,7 +174,6 @@ impl Place {
         self.go_back()
     }
 
-    /// This version works: what it replaced can go.
     fn settle(&self) {
         let _ = fs::remove_file(self.work("trying"));
         for d in ["old", "broken"] {
@@ -199,7 +181,6 @@ impl Place {
                 log::info!("left for the next start: {e}");
             }
         }
-        // Only when nothing is in it.
         let _ = fs::remove_dir(&self.work);
         crate::os::say_version(&self.root, VERSION);
     }
@@ -215,32 +196,27 @@ pub fn at_start(args: &[String]) -> bool {
     matches!(place.install(KEY, VERSION), Ok(Some(_))) && place.start(args)
 }
 
-/// After everything is closed: the same, and starts again in any case.
 pub fn restart(args: &[String]) {
     let Ok(place) = Place::here() else { return };
     if let Err(e) = place.install(KEY, VERSION) {
         log::warn!("the update could not be put in place: {e}");
     }
-    // A video named on the command line has been seen.
     let args: Vec<String> = args.iter().enumerate().filter(|(i, a)| *i > 0 || a.starts_with("--")).map(|(_, a)| a.clone()).collect();
     place.start(&args);
 }
 
-/// After a run that ended as it should.
 pub fn ended_well() {
     if let Ok(p) = Place::here() {
         let _ = fs::remove_file(p.work("trying"));
     }
 }
 
-/// Where releases are: on GitHub, or in a folder to test with.
 enum Source {
     GitHub(Web),
     Folder(PathBuf),
 }
 
 impl Source {
-    /// The list of the latest release, if there is any.
     fn list(&self) -> Result<Option<Vec<u8>>, String> {
         match self {
             Source::Folder(d) => fs::read(d.join(LIST)).map(Some).map_err(|e| e.to_string()),
@@ -264,14 +240,12 @@ impl Source {
 
 pub struct Updates {
     state: Mutex<State>,
-    /// A video plays: the connection is its own.
     pub busy: AtomicBool,
     ask: Sender<()>,
     wake: Box<dyn Fn() + Send + Sync>,
 }
 
 impl Updates {
-    /// `from` is a folder to take releases from in place of GitHub.
     pub fn start(off: bool, from: Option<PathBuf>, wake: impl Fn() + Send + Sync + 'static) -> Arc<Updates> {
         let (ask, asked) = crossbeam_channel::bounded(1);
         let place = Place::here();
@@ -293,7 +267,6 @@ impl Updates {
         self.state.lock().clone()
     }
 
-    /// Looks now.
     pub fn look(&self) {
         let _ = self.ask.try_send(());
     }
@@ -304,7 +277,6 @@ impl Updates {
     }
 
     fn run(&self, place: &Place, source: &Source, asked: &Receiver<()>) {
-        // The first seconds belong to the window and to Telegram.
         std::thread::sleep(SETTLED);
         place.settle();
         loop {

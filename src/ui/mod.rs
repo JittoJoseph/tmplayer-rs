@@ -1,5 +1,4 @@
-//! Every screen but the player's. The pages are in files of their own; here are what they share:
-//! the frame around them, the cards, the rows and the way from one page to another.
+//! Every screen but the player's.
 
 mod episodes;
 mod home;
@@ -40,10 +39,8 @@ use theme::icon;
 #[derive(Clone, Debug, PartialEq)]
 enum Page {
     Home,
-    /// Every title, narrowed to a kind or a language.
     Browse,
     Chats,
-    /// Which chats the library is made from.
     Sources,
     List,
     Search,
@@ -53,33 +50,25 @@ enum Page {
     Title(String),
 }
 
-/// How much of the library is here.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Far {
     Coming,
-    /// As much as was asked for, and there is more.
     Enough,
     All,
 }
 
-/// What fills the window, and gives way to another with a movement.
 #[derive(Clone, Debug, PartialEq)]
 enum Scene {
     Page(Page),
-    /// Signing in, and what is asked after it.
     Welcome,
-    /// A video, or the wait for one.
     Video,
 }
 
 struct Leaving {
-    /// The next video, if there is one, and what comes after that.
     then: Option<(Arc<Video>, Vec<Arc<Video>>)>,
-    /// The controls as they were.
     last: Vec<egui::epaint::ClippedShape>,
 }
 
-/// A video asked for and not here yet.
 struct Opening {
     key: String,
     queue: Vec<Arc<Video>>,
@@ -90,27 +79,19 @@ pub struct Screens {
     images: Images,
     meta: Meta,
     names: Names,
-    /// Every title seen in this run, with all of its videos seen so far.
     known: HashMap<String, Arc<Title>>,
     shelves: HashMap<FeedKey, (usize, Arc<Shelf>)>,
-    /// What was latest when the app last ran, shown until Telegram has answered.
     before: Vec<Arc<Video>>,
     saved: usize,
-    /// The way here: the last is the page on screen.
     pages: Vec<Page>,
     pub player: Option<Player>,
     opening: Option<Opening>,
-    /// The picture to look at while a video opens, and since when it goes dark.
     art: String,
     dark: Instant,
     turn: motion::Turn,
-    /// The video goes dark before what comes after it: another one or its page.
     leaving: Option<Leaving>,
-    /// What the last frame showed.
     stood: Option<Scene>,
-    /// Where the page is among the shapes of this frame, without the bar over it.
     page_shapes: (usize, usize),
-    /// Where each row stands and where it is going.
     rows: HashMap<String, (f32, f32)>,
     home: home::State,
     seasons: HashMap<String, u32>,
@@ -118,20 +99,14 @@ pub struct Screens {
     clips: bool,
     ground: [f32; 3],
     tint: Color32,
-    /// The arrow keys are in use, so the place they are at is shown.
     keys: bool,
     /// What the keys have just arrived at, for the view to follow. egui's own `gained_focus` is
     /// never true after an arrow, as the focus moves between two frames.
     came: Option<egui::Id>,
     was: Option<egui::Id>,
-    /// The focus is in a row, which moves it sideways by itself.
     in_row: bool,
-    /// Where the page is divided in two, side by side, and what left leads back to. Up and down
-    /// stay within either.
     fence: Option<(f32, egui::Id)>,
-    /// The part of Settings that is open.
     section: usize,
-    /// What can have the focus in the bar over the page.
     bar: Vec<egui::Id>,
     chat_filter: String,
     query: String,
@@ -141,24 +116,18 @@ pub struct Screens {
     welcome: welcome::State,
     sure: bool,
     updates: Arc<Updates>,
-    /// The viewer wants the update now.
     restart: bool,
     entries: Option<(Instant, usize, Arc<Vec<Entry>>)>,
-    /// What Browse is narrowed to.
     pick: Pick,
-    /// The copy of a title the viewer chose to play, by the title.
     copies: HashMap<String, String>,
-    /// How many of the latest videos are asked for.
     reach: usize,
     far: Far,
     folder: (crossbeam_channel::Sender<String>, crossbeam_channel::Receiver<String>),
 }
 
-/// The words of a wide card: its name, and a little more at the other end of the line.
 struct Label<'a> {
     first: &'a str,
     second: &'a str,
-    /// On the picture, in the title's own lettering where there is some, and not under it.
     over: Option<Option<&'a Details>>,
 }
 
@@ -168,33 +137,25 @@ pub enum Move {
     Minimise,
     Maximise,
     Close,
-    /// Closes and starts again, updated.
     Restart,
     Resize(winit::window::ResizeDirection),
 }
 
 pub struct Drawn {
-    /// Whether any of the UI is on screen; only a playing video with its controls hidden has none.
     pub visible: bool,
-    /// Whether the video shows through.
     pub video: bool,
     pub back: Color32,
     pub toggle_fullscreen: bool,
     pub leave_fullscreen: bool,
-    /// Whether the window's own buttons show.
     pub buttons: bool,
     pub window: Option<Move>,
 }
 
-/// How many of the latest videos Home is made from. Browse asks for more at its end.
 const LIBRARY: usize = 1000;
-/// Up to so many chosen chats are each asked for their own videos, which goes further back.
 const FEW: usize = 12;
 const TOP: f32 = 68.0;
-/// The middle of the bar.
 const BAR: f32 = 32.0;
 
-/// What stays free at either side of a page.
 fn gutter(width: f32) -> f32 {
     (width * 0.045).clamp(24.0, 84.0)
 }
@@ -204,23 +165,19 @@ fn key_for_art(core: &Core) -> String {
     if own.is_empty() { env!("TMDB_API_KEY").into() } else { own }
 }
 
-/// What was drawn so far and can have the focus.
 fn focusable(ui: &Ui) -> Vec<(egui::Id, Rect)> {
     let layer = ui.layer_id();
     ui.ctx().viewport(|v| v.this_pass.widgets.get_layer(layer).filter(|w| w.enabled && w.sense.is_focusable() && w.rect.is_positive()).map(|w| (w.id, w.rect)).collect())
 }
 
-/// The one above or below `from`: of those in the nearest row, the one closest to being in line.
 fn beside(from: Rect, all: &[(egui::Id, Rect)], down: bool) -> Option<egui::Id> {
     let gap = |r: &Rect| if down { r.top() - from.bottom() } else { from.top() - r.bottom() };
     let past: Vec<_> = all.iter().filter(|(_, r)| gap(r) > -2.0).collect();
     let near = past.iter().map(|(_, r)| gap(r)).min_by(f32::total_cmp)?;
-    // A row's heading has a link, which must not win over a card that is right in line.
     let cost = |r: &Rect| gap(r) + (r.center().x - from.center().x).abs();
     past.into_iter().filter(|(_, r)| gap(r) < near + 110.0).min_by(|a, b| cost(&a.1).total_cmp(&cost(&b.1))).map(|s| s.0)
 }
 
-/// Both lists as one, each message once as the first has it, the newest first.
 fn together(mut a: Vec<Arc<Video>>, b: Vec<Arc<Video>>) -> Vec<Arc<Video>> {
     let mut have: std::collections::HashSet<_> = a.iter().map(|v| (v.chat, v.message)).collect();
     a.extend(b.into_iter().filter(|v| have.insert((v.chat, v.message))));
@@ -286,14 +243,12 @@ impl Screens {
         self.images = Images::new(self.core.places.home.join("pictures"), wake);
     }
 
-    /// Plays a file from the disk, given on the command line.
     pub fn play_file(&mut self, mpv: &Mpv, path: &str) {
         self.art.clear();
         self.dark = Instant::now();
         self.player = Some(Player::local(&self.core, mpv, path));
     }
 
-    /// For the benchmark: the first long video of the latest ones.
     pub fn play_any(&mut self) {
         if self.player.is_some() || self.opening.is_some() {
             return;
@@ -305,7 +260,6 @@ impl Screens {
         }
     }
 
-    /// What the system is told about the video that plays.
     pub fn playing(&self, mpv: &Mpv) -> Option<crate::os::Playing> {
         self.player.as_ref().and_then(|p| p.playing(mpv))
     }
@@ -322,7 +276,6 @@ impl Screens {
         }
     }
 
-    /// Once a second. Returns whether there is something new to draw.
     pub fn tick(&mut self, mpv: &Mpv) -> bool {
         self.player.as_mut().is_some_and(|p| p.tick(&self.core, mpv))
     }
@@ -356,7 +309,6 @@ impl Screens {
         for n in core.notes().try_iter() {
             match n {
                 Note::Play(v) => {
-                    // An answer to a video the viewer has since turned away from is dropped.
                     if self.opening.as_ref().is_some_and(|o| o.key == v.key()) {
                         let queue = self.opening.take().expect("just seen").queue;
                         self.close(mpv);
@@ -384,7 +336,6 @@ impl Screens {
             core.store.edit(|d| d.settings.download_dir = f);
         }
 
-        // What changed between two frames has nothing to fade from.
         let scene = self.standing();
         if self.stood.as_ref().is_some_and(|s| *s != scene) {
             self.turn.start(ui, None, self.stood == Some(Scene::Video));
@@ -410,7 +361,6 @@ impl Screens {
                 ctx.request_repaint();
             }
         } else if let Some(mut p) = self.player.take() {
-            // It lifts from the video slowly.
             let curtain = motion::both(motion::travel(&ctx, egui::Id::unique("curtain"), !p.ready(mpv), 0.0, 0.5));
             if curtain > 0.0 {
                 ui.set_opacity(curtain);
@@ -418,7 +368,6 @@ impl Screens {
                 ui.set_opacity(1.0);
             }
             if p.series {
-                // The names of the episodes may only get here while it plays.
                 let now = self.heading(&p.video);
                 let then = p.coming_up().map(|v| self.heading(&v));
                 p.rename(now, then);
@@ -477,7 +426,6 @@ impl Screens {
             ui.set_opacity(1.0);
             out.visible = true;
         }
-        // What every Mac app does on these.
         if !os::OWN_FRAME && ui.input(|i| i.modifiers.mac_cmd && i.key_pressed(Key::W)) {
             out.window = Some(Move::Close);
         }
@@ -492,7 +440,6 @@ impl Screens {
         if next != scene {
             let old = match (&scene, &next) {
                 (Scene::Video, _) => None,
-                // The bar stays, and only the page under it goes.
                 (Scene::Page(_), Scene::Page(_)) => Some(self.page_shapes),
                 _ => Some((0, usize::MAX)),
             };
@@ -515,7 +462,6 @@ impl Screens {
         }
     }
 
-    /// What is looked at while a video opens: its own picture, which comes up and goes dark.
     fn curtain(&mut self, ui: &mut Ui, spin: bool) {
         let full = ui.max_rect();
         ui.painter().rect_filled(full, 0.0, Color32::BLACK);
@@ -529,7 +475,6 @@ impl Screens {
         if t < 1.0 {
             ui.ctx().request_repaint();
         }
-        // Most are there before anybody would think of waiting.
         let wait = motion::both((passed - 0.35) / 0.3);
         if spin && wait > 0.0 {
             parts::wait(ui, full, wait, self.core.why_waiting());
@@ -538,7 +483,6 @@ impl Screens {
         }
     }
 
-    /// The sharpest copy of a wide picture there is now, for a place this many pixels wide.
     fn backdrop(&mut self, name: &str, pixels: f32) -> Option<(egui::TextureHandle, Color32)> {
         let small = self.images.web(name, "w1280");
         if pixels > 1500.0 && small.is_some() {
@@ -563,8 +507,6 @@ impl Screens {
         self.play(&item.video, t.queue(&item));
     }
 
-    /// What the player calls a video: its title, and for a series the episode. Where it came from and
-    /// what its file is called are nothing to look at while watching.
     fn heading(&mut self, v: &Video) -> (String, String) {
         let n = self.names.of(v);
         if !n.known {
@@ -599,9 +541,6 @@ impl Screens {
         all.iter().find(|e| Some(e.number) == n.episode).cloned()
     }
 
-    // Titles.
-
-    /// The videos of a feed put together into titles, done again only when there are more of them.
     fn shelf(&mut self, key: &FeedKey, videos: &[Arc<Video>]) -> Arc<Shelf> {
         let stamp = videos.len() ^ videos.first().map_or(0, |v| v.message as usize) ^ videos.last().map_or(0, |v| (v.message as usize) << 1) ^ crate::shelf::saved() as usize;
         if let Some((s, shelf)) = self.shelves.get(key) {
@@ -624,7 +563,6 @@ impl Screens {
         let mut items = t.items.clone();
         for i in self.known.get(&t.key).iter().flat_map(|had| &had.items) {
             match items.iter_mut().find(|j| (j.video.chat, j.video.message) == (i.video.chat, i.video.message)) {
-                // The one that TDLib can still show a picture of.
                 Some(j) if j.video.file == 0 => *j = i.clone(),
                 Some(_) => {}
                 None => items.push(i.clone()),
@@ -635,7 +573,6 @@ impl Screens {
         self.known.insert(t.key.clone(), Arc::new(Title { key: t.key.clone(), name: t.name.clone(), items }));
     }
 
-    /// Forgets messages that were deleted, and titles nothing is left of.
     fn gone(&mut self, gone: &std::collections::HashSet<(i64, i64)>) {
         let here = |v: &Video| !gone.contains(&(v.chat, v.message));
         self.before.retain(|v| here(v));
@@ -649,7 +586,6 @@ impl Screens {
         self.home.stale = true;
     }
 
-    /// The title a single video belongs to, with everything else known of it.
     fn title_of(&mut self, v: &Arc<Video>) -> Option<Arc<Title>> {
         let n = self.names.of(v);
         if !n.known {
@@ -659,7 +595,6 @@ impl Screens {
         let had = self.known.get(&key);
         let has = had.is_some_and(|t| t.items.iter().any(|i| (i.video.chat, i.video.message) == (v.chat, v.message)));
         if let Some(t) = had.filter(|_| !has && !self.core.store.get().settings.chats.takes(v.chat)) {
-            // Begun in a chat that is not wanted any more: it has its place, and is no version for others.
             let mut t = (**t).clone();
             t.items.push(Item { video: v.clone(), name: n });
             return Some(Arc::new(t));
@@ -670,8 +605,6 @@ impl Screens {
         self.known.get(&key).cloned()
     }
 
-    /// A title with its episodes and copies further back than Home goes, and whether more of them
-    /// are on their way.
     fn gathered(&mut self, key: &str) -> Option<(Arc<Title>, bool)> {
         let t = self.known.get(key).cloned()?;
         let feed = FeedKey::Everywhere(t.name.title.clone());
@@ -682,14 +615,12 @@ impl Screens {
         if !loading && !done && found.len() < 1000 {
             self.core.more(&feed);
         }
-        // Each title leaves out what is not wanted, so one begun in such a chat has its episodes.
         if !found.is_empty() {
             self.shelf(&FeedKey::Everywhere(format!("\u{0}{}", t.name.title)), &found);
         }
         Some((self.known.get(key).cloned().unwrap_or(t), loading || !done))
     }
 
-    /// Without what is from a chat that is not wanted.
     fn from_sources(&self, mut videos: Vec<Arc<Video>>) -> Vec<Arc<Video>> {
         let d = self.core.store.get();
         if !d.settings.chats.all() {
@@ -698,7 +629,6 @@ impl Screens {
         videos
     }
 
-    /// The same, and the rest is known of as well: what was begun there has a next episode.
     fn chosen(&mut self, videos: Vec<Arc<Video>>) -> Vec<Arc<Video>> {
         if !self.core.store.get().settings.chats.all() {
             self.shelf(&FeedKey::Everywhere("\u{0}all".into()), &videos);
@@ -706,7 +636,6 @@ impl Screens {
         self.from_sources(videos)
     }
 
-    /// Other chats were chosen: everything is put together anew.
     fn sources_changed(&mut self) {
         let chats = self.core.store.get().settings.chats.clone();
         for t in self.known.values_mut() {
@@ -716,11 +645,9 @@ impl Screens {
         }
         self.shelves.clear();
         self.home.stale = true;
-        // Titles on the way back get the videos of a chat that is in again.
         self.latest();
     }
 
-    /// The latest videos of the chosen chats, asked of each by itself, and how far that is.
     fn latest_of_few(&mut self, chats: &std::collections::BTreeSet<i64>) -> (Vec<Arc<Video>>, Far) {
         let share = (self.reach / chats.len().max(1)).max(200);
         let (mut all, mut far) = (vec![], Far::All);
@@ -728,7 +655,6 @@ impl Screens {
             let key = FeedKey::Chat(*chat, String::new());
             let (have, loading, done) = {
                 let mut m = self.core.model();
-                // One that was left is never heard of again.
                 if !m.knows(*chat) {
                     continue;
                 }
@@ -757,7 +683,6 @@ impl Screens {
         (all, far)
     }
 
-    /// The latest videos of every chat, or of those chosen, more of them coming in as they load.
     fn latest(&mut self) -> Arc<Shelf> {
         let key = FeedKey::Everywhere(String::new());
         let (videos, loading, done) = match self.core.model().feed(&key) {
@@ -766,7 +691,6 @@ impl Screens {
         };
         let chats = self.core.store.get().settings.chats.clone();
         let few = chats.only && chats.chats.len() <= FEW;
-        // Where much is left out, it takes more to have as much.
         let deep = if chats.all() || few { self.reach } else { self.reach * 3 };
         let here = if chats.all() { videos.len() } else { videos.iter().filter(|v| chats.takes(v.chat)).count() };
         let go = !done && here < self.reach && videos.len() < deep;
@@ -782,7 +706,6 @@ impl Screens {
             vec![]
         };
         if !done && videos.len() < self.before.len() {
-            // What was here last time stays until Telegram has sent as much.
             let before = self.before.clone();
             let both = self.chosen(together(videos, [own, before].concat()));
             return self.shelf(&FeedKey::Everywhere("\u{0}".into()), &both);
@@ -801,7 +724,6 @@ impl Screens {
         self.shelf(&key, &videos)
     }
 
-    /// The latest titles with what is known of each, at most a second old.
     fn entries(&mut self) -> Arc<Vec<Entry>> {
         let shelf = self.latest();
         let stamp = Arc::as_ptr(&shelf) as usize;
@@ -863,10 +785,7 @@ impl Screens {
         ui.ctx().request_repaint_after(Duration::from_secs_f32(left.max(0.0) + 0.01));
     }
 
-    // The frame around the pages.
-
     fn shell(&mut self, ui: &mut Ui, out: &mut Drawn, fullscreen: bool) {
-        // Where the keys lead to is there with the next frame, and this one fades into it.
         let page = self.pages.last().cloned().unwrap_or(Page::Home);
         let typing = ui.ctx().text_edit_focused();
         let (find, leave) = ui.input(|i| {
@@ -876,11 +795,9 @@ impl Screens {
         if find {
             self.go(Page::Search);
         }
-        // With a menu open it only closes that.
         if leave && !egui::Popup::is_any_open(ui.ctx()) && !self.back() && fullscreen {
             out.leave_fullscreen = true;
         }
-        // The arrows go from what has the focus to what is beside it, so something must have it.
         self.in_row = false;
         self.fence = None;
         let arrow = ui.input(|i| [Key::ArrowUp, Key::ArrowDown, Key::ArrowLeft, Key::ArrowRight].into_iter().any(|k| i.key_pressed(k)));
@@ -888,7 +805,6 @@ impl Screens {
             ui.memory_mut(|m| m.move_focus(egui::FocusDirection::Next));
         }
 
-        // The page's colour follows its artwork, slowly.
         let want = parts::mix(theme::BACK, self.tint, 0.3);
         let dt = ui.input(|i| i.stable_dt).min(0.1);
         let step = 1.0 - (-dt * 5.0).exp();
@@ -915,7 +831,6 @@ impl Screens {
         egui::ScrollArea::vertical().id_salt(&id).auto_shrink(false).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show_viewport(ui, |ui, view| {
             let origin = ui.max_rect().min;
             scrolled = view.top();
-            // Rows and some others say more exactly what is to be seen, and overrule this.
             if let Some(r) = self.came.filter(|id| !self.bar.contains(id)).and_then(|id| ui.ctx().viewport(|v| v.prev_pass.widgets.get(id).map(|w| w.rect))) {
                 ui.scroll_to_rect(r.expand2(vec2(0.0, 90.0)), None);
             }
@@ -936,7 +851,6 @@ impl Screens {
             stops = focusable(ui);
             ui.allocate_rect(Rect::from_min_size(origin, vec2(full.width(), f.y + 48.0)), Sense::hover());
         });
-        // Over the new one, which would cut edges into it.
         self.turn.draw_old(ui);
         self.page_shapes.1 = motion::count(ui);
         if self.turn.dark {
@@ -991,12 +905,10 @@ impl Screens {
         }
     }
 
-    /// The way around: a few words over the artwork, and at the other end what is needed seldom.
     fn nav(&mut self, ui: &mut Ui, out: &mut Drawn, page: &Page, scrolled: f32, fullscreen: bool) {
         let full = ui.max_rect();
         let gutter = gutter(full.width());
         let strip = Rect::from_min_size(full.min, vec2(full.width(), TOP));
-        // What is under the words darkens, and more so once the page moves under them.
         let dark = (scrolled / 120.0).clamp(0.0, 1.0);
         let ground = Color32::from_rgb(self.ground[0] as u8, self.ground[1] as u8, self.ground[2] as u8);
         parts::fade(ui.painter(), Rect::from_min_size(full.min, vec2(full.width(), TOP + 36.0)), ground.gamma_multiply(0.62 + 0.36 * dark), Align2::CENTER_TOP);
@@ -1015,15 +927,12 @@ impl Screens {
             Page::Title(_) => self.pages.iter().rev().find(|p| !matches!(p, Page::Title(_) | Page::Chat(_))).cloned().unwrap_or(Page::Home),
             p => p.clone(),
         };
-        // The words lead back from their own places already.
         let inside = !matches!(page, Page::Home | Page::Browse | Page::List | Page::Search | Page::Settings);
-        // On a Mac the window's buttons are on this side.
         let mut x = full.left() + if fullscreen || os::OWN_FRAME { gutter } else { gutter.max(104.0) };
         let way = motion::ease(ui.ctx(), ui.scope_id().with("way back"), inside && self.pages.len() > 1, 0.25, 0.2);
         if way > 0.0 {
             let whole = ui.opacity();
             ui.set_opacity(whole * way);
-            // In the margin where there is one.
             let room = gutter >= 52.0 && (fullscreen || os::OWN_FRAME);
             let c = if room { full.left() + gutter - 30.0 } else { x + 12.0 };
             if disc(ui, pos2(c, middle), 36.0, icon::BACK, "Back (Esc)", false, self.keys).clicked() {
@@ -1065,14 +974,12 @@ impl Screens {
             }
         }
         if let Some(to) = to {
-            // A place in the bar is a fresh start, not one more step.
             self.pages.truncate(1);
             self.go(to);
         }
         self.update_button(ui, x + 18.0);
     }
 
-    /// Beside the icons, and only when a new version is there to start.
     fn update_button(&mut self, ui: &mut Ui, right: f32) {
         let State::Ready(version) = self.updates.state() else { return };
         let full = ui.max_rect();
@@ -1115,7 +1022,6 @@ impl Screens {
         if maximised {
             return;
         }
-        // The window has no border of its own to pull at.
         use winit::window::ResizeDirection::*;
         let Some(at) = ui.input(|i| i.pointer.hover_pos()) else { return };
         let e = 6.0;
@@ -1137,10 +1043,6 @@ impl Screens {
         }
     }
 
-    // Rows and cards.
-
-    /// Left and right go along the cards and stop at either end, where egui would look for
-    /// something further off. `cards` are those drawn, in order.
     fn along(&mut self, ui: &Ui, cards: &[egui::Id]) {
         let Some(at) = ui.memory(|m| m.focused()).and_then(|f| cards.iter().position(|c| *c == f)) else { return };
         self.in_row = true;
@@ -1151,7 +1053,6 @@ impl Screens {
         }
     }
 
-    /// A heading over what follows. Returns whether its "See all" was clicked.
     fn heading_line(&mut self, ui: &mut Ui, f: &mut Flow, text: &str, all: bool) -> bool {
         let at = f.at(f.gutter);
         let g = words(ui.painter(), text, theme::strong(20.0), theme::TEXT, f.inner() - 100.0, 1);
@@ -1161,7 +1062,6 @@ impl Screens {
         if !all {
             return false;
         }
-        // The heading itself is the link, and says so once it is pointed at.
         let r = Rect::from_min_size(at - vec2(0.0, 3.0), size + vec2(86.0, 6.0));
         let resp = ui.interact(r, ui.scope_id().with(("all", text)), Sense::click());
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("See all: {text}")));
@@ -1175,8 +1075,6 @@ impl Screens {
         resp.clicked()
     }
 
-    /// Cards side by side, reaching past both margins, moved by the wheel, by its arrows or by
-    /// the keys. Only the ones on screen are drawn.
     #[allow(clippy::too_many_arguments)]
     fn row(&mut self, ui: &mut Ui, f: &mut Flow, id: &str, n: usize, card: Vec2, gap: f32, start: usize, mut draw: impl FnMut(&mut Screens, &mut Ui, usize, Rect) -> Response) {
         let top = f.origin.y + f.y;
@@ -1213,7 +1111,6 @@ impl Screens {
         }
         self.along(ui, &cards);
         to = to.clamp(0.0, most);
-        // The arrows, under the pointer only.
         let page = (f.inner() / step).floor().max(1.0) * step;
         for (shown, x, by, mark, tip) in [(to > 1.0, area.left() + f.gutter * 0.5, -page, icon::LEFT, "Back"), (to < most - 1.0, area.right() - f.gutter * 0.5, page, icon::RIGHT, "More")] {
             let t = ui.ctx().animate_bool_with_time(ui.scope_id().with(("arrow", id, tip)), over && shown && !self.keys, 0.15);
@@ -1242,7 +1139,6 @@ impl Screens {
         self.rows.insert(id.into(), (now, to));
     }
 
-    /// Cards in as many columns as fit, only the rows on screen drawn.
     fn cells(&mut self, ui: &mut Ui, f: &mut Flow, n: usize, least: f32, tall: impl Fn(f32) -> f32, mut draw: impl FnMut(&mut Screens, &mut Ui, usize, Rect) -> Response) {
         let gap = 18.0;
         let columns = ((f.inner() + gap) / (least + gap)).floor().max(2.0) as usize;
@@ -1276,7 +1172,6 @@ impl Screens {
         (f.width * 0.118).clamp(132.0, 226.0)
     }
 
-    /// A title as its poster, which has its name on it already. A click opens its page.
     fn poster(&mut self, ui: &mut Ui, r: Rect, t: &Arc<Title>, row: &str) -> Response {
         let resp = ui.interact(r, ui.scope_id().with(("poster", row, &t.key)), Sense::click());
         let look = self.work(&t.name);
@@ -1325,7 +1220,6 @@ impl Screens {
         resp
     }
 
-    /// A poster for a title nobody drew one for: its thumbnail out of focus and its name.
     fn plain_cover(&mut self, ui: &Ui, r: Rect, t: &Title) {
         let hue = t.key.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32));
         const INKS: [Color32; 6] = [
@@ -1341,11 +1235,9 @@ impl Screens {
         ui.painter().galley(pos2(r.left() + 12.0, r.bottom() - 16.0 - g.size().y), g, theme::TEXT);
     }
 
-    /// The picture of a video: a still from TMDB, or else Telegram's own, or else a mark.
     fn still(&mut self, ui: &Ui, r: Rect, art: &str, size: &'static str, thumb: &Picture, round: CornerRadius) {
         let id = ui.scope_id().with(("still", art, thumb.file));
         let drawn = self.images.web(art, size);
-        // What Telegram has of it meanwhile stays under the better one while that comes in.
         let there = parts::come(ui, id, drawn.is_some() || art.is_empty());
         if let Some((tex, _)) = drawn {
             if there < 1.0 {
@@ -1364,7 +1256,6 @@ impl Screens {
         }
     }
 
-    /// A wide card: a picture, and what it is called under it or on it.
     #[allow(clippy::too_many_arguments)]
     fn wide(&mut self, ui: &mut Ui, r: Rect, id: egui::Id, art: &str, size: &'static str, thumb: &Picture, label: Label, place: f32, corner: &str) -> Response {
         let resp = ui.interact(r, id, Sense::click());
@@ -1404,7 +1295,6 @@ impl Screens {
             }
             let lettering = logo.filter(|d| !d.logo.is_empty()).and_then(|d| Some((self.images.web(&d.logo, "w500")?.0, d.logo_shape)));
             if let Some((tex, shape)) = lettering {
-                // The same area for every shape, as on the stage.
                 let h = (big.area() * 0.085 / shape).sqrt().min(big.height() * 0.4).min(room.min(big.width() * 0.62) / shape);
                 egui::Image::new(&tex).paint_at(ui, Rect::from_min_size(foot - vec2(0.0, h), vec2(h * shape, h)));
             } else {
@@ -1421,7 +1311,6 @@ impl Screens {
         resp
     }
 
-    /// A video that is no title. A click plays it.
     fn clip(&mut self, ui: &mut Ui, r: Rect, v: &Arc<Video>, row: &str, queue: &[Arc<Video>]) -> Response {
         let n = self.names.of(v);
         let (place, finished, length) = self.watched(v);
@@ -1440,7 +1329,6 @@ impl Screens {
         resp
     }
 
-    /// How far a video was watched, 0 to 1, whether to its end, and how long it is.
     fn watched(&self, v: &Video) -> (f32, bool, f64) {
         let d = self.core.store.get();
         let w = d.seen(v).filter(|w| w.duration > 0.0);
@@ -1534,12 +1422,10 @@ impl Screens {
         }
     }
 
-    /// The round picture of a chat, or its first letter.
     fn face(&mut self, ui: &Ui, r: Rect, c: &Chat) {
         self.face_with(ui, r, c, 2);
     }
 
-    /// The chat's photo, or what Telegram shows for one without: up to `most` letters on its colour.
     fn face_with(&mut self, ui: &Ui, r: Rect, c: &Chat, most: usize) {
         let round = CornerRadius::same((r.width() / 2.0).min(255.0) as u8);
         let own = c.id != 0 && c.id == crate::shelf::saved();
@@ -1550,7 +1436,6 @@ impl Screens {
         let colour = if own { crate::images::BLUE } else { c.colour };
         egui::Image::new(&self.images.face(ui.ctx(), colour)).corner_radius(round).paint_at(ui, r);
         if own {
-            // The bookmark, in a square of 24.
             let k = r.width() * 0.46 / 24.0;
             let at = |x: f32, y: f32| r.center() + vec2(x - 12.0, y - 12.0) * k;
             let line = vec![at(6.6, 4.2), at(17.4, 4.2), at(17.8, 4.7), at(17.8, 19.9), at(12.0, 16.2), at(6.2, 19.9), at(6.2, 4.7)];
@@ -1561,7 +1446,6 @@ impl Screens {
     }
 }
 
-/// The first letters of the first word and of the last.
 fn initials(name: &str, most: usize) -> String {
     let mut all = name.split_whitespace().filter_map(|w| w.chars().find(|c| c.is_alphanumeric()));
     let ends = [all.next(), all.next_back()];
@@ -1591,7 +1475,6 @@ mod tests {
     fn up_and_down_find_the_nearest_row() {
         let id = |n: u8| egui::Id::unique(n);
         let at = |n: u8, x: f32, y: f32, w: f32, h: f32| (id(n), Rect::from_min_size(pos2(x, y), vec2(w, h)));
-        // One wide card, a link beside the next heading, and a row of four.
         let all = [at(1, 0.0, 0.0, 200.0, 100.0), at(2, 120.0, 150.0, 60.0, 20.0), at(3, 0.0, 190.0, 100.0, 150.0), at(4, 110.0, 190.0, 100.0, 150.0), at(5, 900.0, 190.0, 100.0, 150.0)];
         let more = [&all[..], &[at(6, 900.0, 0.0, 100.0, 100.0)]].concat();
         assert_eq!(beside(all[4].1, &all, false), Some(id(2)), "nothing is right above, and still it goes up");

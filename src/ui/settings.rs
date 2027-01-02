@@ -7,17 +7,14 @@ const PARTS: [&str; 7] = ["Playback", "Languages and subtitles", "Artwork", "Sto
 const SIZES: [(&str, f32); 4] = [("Small", 0.75), ("Normal", 1.0), ("Large", 1.3), ("Huge", 1.7)];
 const SPACE: [u32; 8] = [0, 1, 2, 5, 10, 20, 50, 100];
 
-/// How much may be kept of what was streamed, in words.
 fn space(gb: u32) -> String {
     if gb == 0 { "Nothing".into() } else { format!("{gb} GB") }
 }
 
-/// The languages in a setting, by name and in their order. What has no name stays as it is.
 fn spoken(codes: &str) -> Vec<(String, String)> {
     codes.split(',').map(str::trim).filter(|c| !c.is_empty()).map(|c| (c.to_string(), names::language(c))).collect()
 }
 
-/// Puts a language last, or takes it out if it is there.
 fn toggle(codes: &mut String, code: &str) {
     let mut all = spoken(codes);
     let name = names::language(code);
@@ -29,12 +26,10 @@ fn toggle(codes: &mut String, code: &str) {
     *codes = all.into_iter().map(|l| l.0).collect::<Vec<_>>().join(",");
 }
 
-/// The size in the list nearest to what is set, which may be from before there was a list.
 fn size_of(scale: f32) -> usize {
     (0..SIZES.len()).min_by(|a, b| (SIZES[*a].1 - scale).abs().total_cmp(&(SIZES[*b].1 - scale).abs())).unwrap_or(1)
 }
 
-/// The switch at the right end of a row that is pressed as a whole.
 pub(super) fn knob(ui: &Ui, resp: &Response, right: egui::Pos2, on: bool, text: &str) {
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, text));
     let t = ui.ctx().animate_bool_with_time(resp.id, on, 0.14);
@@ -45,7 +40,6 @@ pub(super) fn knob(ui: &Ui, resp: &Response, right: egui::Pos2, on: bool, text: 
     parts::halo(ui, resp, track, 13.5);
 }
 
-/// The rows of a part, one under the other with a line between them.
 struct Rows {
     left: f32,
     width: f32,
@@ -54,8 +48,6 @@ struct Rows {
 }
 
 impl Rows {
-    /// Words at the left, what they mean under them, and room for `control` at the right. Returns
-    /// the whole row.
     fn row(&mut self, ui: &Ui, text: &str, note: &str, control: f32) -> Rect {
         let wide = (self.width - control - 28.0).max(120.0);
         let g = words(ui.painter(), text, theme::strong(15.5), theme::TEXT, wide, 2);
@@ -85,13 +77,11 @@ impl Rows {
         knob(ui, &resp, pos2(r.right(), r.center().y), *on, text);
     }
 
-    /// Something to press. Returns whether it was.
     fn button(&mut self, ui: &mut Ui, text: &str, note: &str, button: &str) -> bool {
         let r = self.row(ui, text, note, 170.0);
         parts::plain(ui, r.right(), r.center().y, button, theme::TEXT).clicked()
     }
 
-    /// One of several, in a menu. Returns the one clicked.
     fn choice(&mut self, ui: &mut Ui, text: &str, note: &str, all: &[&str], now: Option<usize>, shown: &str) -> Option<usize> {
         let wide = parts::selector_width(ui, shown, 15.0);
         let r = self.row(ui, text, note, wide);
@@ -99,7 +89,6 @@ impl Rows {
         parts::choose(ui, &resp, all, now.unwrap_or(usize::MAX), 8, 170.0)
     }
 
-    /// Any number of languages, the first chosen the most wanted.
     fn languages(&mut self, ui: &mut Ui, text: &str, note: &str, codes: &mut String) {
         let chosen = spoken(codes);
         let shown = match &chosen[..] {
@@ -124,7 +113,6 @@ impl Rows {
         }
     }
 
-    /// A key of the viewer's own, which is not shown.
     fn secret(&mut self, ui: &mut Ui, value: &mut String, text: &str, note: &str) {
         let wide = (self.width * 0.42).clamp(150.0, 270.0);
         let r = self.row(ui, text, note, wide);
@@ -143,7 +131,6 @@ impl Rows {
         }
     }
 
-    /// A few words under the rows.
     fn words(&mut self, ui: &Ui, text: &str) {
         let g = words(ui.painter(), text, theme::body(13.5), theme::FAINT, self.width.min(560.0), 5);
         let h = g.size().y;
@@ -164,7 +151,6 @@ impl Screens {
         heading(ui, f.at(f.gutter), "Settings", 34.0);
         let beside = f.inner() >= 820.0;
         let (left, mut y) = if beside {
-            // The names, in a column of their own.
             let wide = 250.0;
             let mut y = f.origin.y + top + 66.0;
             for (i, name) in PARTS.iter().enumerate() {
@@ -194,7 +180,6 @@ impl Screens {
             }
             (f.gutter, top + 104.0)
         };
-        // Another part comes in softly, and its name with it.
         let whole = ui.opacity();
         let (t, _) = parts::arrive(ui, ui.scope_id().with(("part comes", self.section)));
         ui.set_opacity(whole * t);
@@ -379,7 +364,6 @@ mod tests {
         assert_eq!(spoken(&s).iter().map(|l| l.1.as_str()).collect::<Vec<_>>(), ["Malayalam", "English (US)", "xx"]);
         toggle(&mut s, "ta");
         assert_eq!(s, "mal,en-US,xx,ta");
-        // Whatever code it was written with.
         toggle(&mut s, "ml");
         assert_eq!(s, "en-US,xx,ta");
         for junk in ["", ",,,", "\u{0}", "-", "en-", "____"] {

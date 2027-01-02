@@ -1,17 +1,4 @@
 //! mpv's picture on macOS, where it has no surface of its own to give away.
-//!
-//! mpv draws with OpenGL into an [IOSurface], memory of the graphics chip that macOS' compositor can
-//! show as it is. VideoToolbox decodes into the same kind of memory, so a frame is never copied
-//! through the processor. There are a few surfaces: one on screen, and one to draw the next into.
-//!
-//! All of it happens on one thread. It sleeps until mpv says there is a frame, and mpv then holds
-//! it until the frame is due. What waits for nobody is the UI.
-//!
-//! mpv paces the picture by the screen, of whose every refresh it is told. That wakes the processor
-//! up to 120 times a second, so it ends soon after the last frame, as it does in IINA. While nobody
-//! sees the window, frames are taken from mpv and not drawn.
-//!
-//! [IOSurface]: https://developer.apple.com/documentation/iosurface
 
 use std::ffi::{c_char, c_int, c_void, CStr};
 use std::sync::Arc;
@@ -38,7 +25,6 @@ struct GlInit {
     user: *mut c_void,
 }
 
-/// `mpv_opengl_fbo`.
 #[repr(C)]
 struct Target {
     fbo: c_int,
@@ -52,9 +38,7 @@ const GL_INIT: c_int = 2;
 const GL_TARGET: c_int = 3;
 const WAIT_TILL_DUE: c_int = 12;
 const DO_NOT_DRAW: c_int = 13;
-/// What `mpv_render_context_update` says when there is something to draw.
 const FRAME: u64 = 1;
-/// After so long without a frame mpv is no longer told of the screen's refreshes.
 const REST: Duration = Duration::from_secs(3);
 
 const RENDERER: u32 = 0x1F01;
@@ -103,7 +87,6 @@ unsafe extern "C" {
     fn CVDisplayLinkGetNominalOutputVideoRefreshPeriod(link: *mut c_void) -> Period;
 }
 
-/// `CVTime`.
 #[repr(C)]
 struct Period {
     value: i64,
@@ -111,7 +94,6 @@ struct Period {
     flags: i32,
 }
 
-/// The beginning of `CVTimeStamp`.
 #[repr(C)]
 struct Stamp {
     version: u32,
@@ -122,8 +104,6 @@ struct Stamp {
     period: i64,
 }
 
-/// How often a screen shows a new picture, as mpv's own window on a Mac has it: 60 where nobody
-/// knows, as in a virtual machine.
 fn hertz(p: &Period) -> f64 {
     const UNKNOWN: i32 = 1;
     let hz = p.scale as f64 / p.value as f64;
@@ -132,12 +112,10 @@ fn hertz(p: &Period) -> f64 {
 
 #[derive(Default)]
 struct Wish {
-    /// mpv has something to say.
     news: bool,
     size: (u32, u32),
     resized: bool,
     screen: Option<u32>,
-    /// The screen has another rhythm now.
     rhythm: bool,
     hidden: bool,
     end: bool,
@@ -199,7 +177,6 @@ impl Video {
 }
 
 impl Video {
-    /// What it has not drawn in the meantime it draws when the window is back.
     pub fn hidden(&self, hidden: bool) {
         self.shared.ask(|w| (w.hidden, w.resized) = (hidden, w.resized || w.hidden && !hidden));
     }
@@ -214,7 +191,6 @@ impl Drop for Video {
     }
 }
 
-/// A surface, and the way for OpenGL to draw into it.
 struct Surface {
     surface: CFRetained<IOSurfaceRef>,
     texture: u32,
@@ -276,21 +252,17 @@ struct Painter {
     mpv: Arc<Inner>,
     gl: Gl,
     render: Handle,
-    /// Tells mpv of every refresh of the screen, by which it paces the picture.
     link: *mut c_void,
     beating: bool,
-    /// What mpv was last told of the screen.
     hz: f64,
     beat: *mut Beat,
     shared: *const Shared,
     surfaces: Vec<Surface>,
     shown: usize,
-    /// For the log: how many frames were drawn, and how many nobody would have seen.
     drawn: u64,
     unseen: u64,
 }
 
-/// What the display link is given.
 struct Beat {
     call: unsafe extern "C" fn(Handle),
     render: Handle,
@@ -307,7 +279,6 @@ unsafe extern "C" fn on_beat(_: *mut c_void, _: *const c_void, next: *const c_vo
     let b = unsafe { &*(user as *const Beat) };
     unsafe { (b.call)(b.render) };
     b.count.fetch_add(1, Ordering::Relaxed);
-    // The same screen may be set to another rate at any time.
     if let Some(t) = unsafe { (next as *const Stamp).as_ref() } {
         if b.period.swap(t.period, Ordering::Relaxed) != t.period {
             unsafe { &*b.shared }.ask(|w| w.rhythm = true);
@@ -321,7 +292,6 @@ unsafe extern "C" fn find(_: *mut c_void, name: *const c_char) -> *mut c_void {
 }
 
 fn gl_context() -> Result<Gl, String> {
-    // OpenGL 3.2, on the graphics chip, or else whatever there is: a virtual machine may have none.
     const PROFILE: [c_int; 2] = [99, 0x3200];
     const ACCELERATED: c_int = 73;
     const DOUBLE: c_int = 5;
@@ -359,7 +329,6 @@ impl Painter {
                 }
             }
         }
-        // From here on what was made goes with it.
         let mut p = Painter { mpv, gl, render: std::ptr::null_mut(), link: std::ptr::null_mut(), beating: false, hz: 0.0, beat: std::ptr::null_mut(), shared: std::ptr::null(), surfaces: vec![], shown: 0, drawn: 0, unseen: 0 };
         let api = &p.mpv.api;
         let mut init = GlInit { get: find, user: std::ptr::null_mut() };
@@ -388,7 +357,6 @@ impl Painter {
         Ok(p)
     }
 
-    /// Has mpv told of every refresh. Once it was told of one, it waits for the next with each frame.
     fn follow(&mut self) {
         if !self.beating && !self.link.is_null() {
             self.beating = unsafe { CVDisplayLinkStart(self.link) } == 0;
@@ -464,7 +432,6 @@ impl Painter {
         }
     }
 
-    /// A surface of this size that nobody looks at.
     fn free(&mut self, size: (u32, u32)) -> Result<usize, String> {
         if self.surfaces.first().is_some_and(|s| s.size != size) {
             // The compositor keeps the one it shows for as long as it needs it.
@@ -483,7 +450,6 @@ impl Painter {
         }
     }
 
-    /// Takes a frame from mpv that nobody would see. Its clock and its sound go on.
     fn pass(&mut self) {
         let (mut yes, mut no): (c_int, c_int) = (1, 0);
         let how = [
@@ -499,7 +465,6 @@ impl Painter {
         let i = self.free(size)?;
         let s = &self.surfaces[i];
         let mut target = Target { fbo: s.fbo as c_int, w: size.0 as c_int, h: size.1 as c_int, format: RGBA8 as c_int };
-        // A surface begins at the top, as mpv draws when it is not told to turn the picture over.
         let how = [RenderParam { kind: GL_TARGET, data: (&raw mut target).cast() }, RenderParam { kind: 0, data: std::ptr::null_mut() }];
         let r = unsafe { (self.mpv.api.render)(self.render, how.as_ptr()) };
         if r < 0 {
@@ -553,7 +518,6 @@ mod tests {
         let of = |value, scale, flags| hertz(&Period { value, scale, flags });
         assert_eq!(of(1, 120, 0), 120.0);
         assert!((of(1001, 24_000, 0) - 23.976).abs() < 0.001);
-        // One that does not know, and nonsense.
         for (value, scale, flags) in [(0, 0, 1), (1, 50, 1), (0, 60, 0), (-1, 60, 0), (1, i32::MAX, 0), (i64::MAX, 1, 0)] {
             assert_eq!(of(value, scale, flags), 60.0);
         }

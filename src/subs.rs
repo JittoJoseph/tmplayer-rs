@@ -7,10 +7,8 @@ use crate::web::{escape, Web};
 const API: &str = "https://api.opensubtitles.com/api/v1";
 const MOST: u64 = 4 << 20;
 
-/// What to look for.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Want {
-    /// Its number at TMDB, or 0.
     pub tmdb: u64,
     pub title: String,
     pub episode: Option<(u32, u32)>,
@@ -22,7 +20,6 @@ pub struct Found {
     pub language: String,
     pub release: String,
     pub downloads: u64,
-    /// Written for those who cannot hear the sound.
     pub impaired: bool,
 }
 
@@ -42,7 +39,6 @@ fn address(w: &Want, languages: &str) -> String {
     format!("{API}/subtitles?{}", q.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("&"))
 }
 
-/// "ml, EN" as the site wants it: short codes, in order.
 fn codes(languages: &str) -> String {
     let mut all: Vec<String> = languages
         .split([',', ' '])
@@ -92,7 +88,6 @@ pub fn search(key: &str, w: &Want, languages: &str) -> Result<Vec<Found>, String
     call(&Web::new(), key, &address(w, &codes(languages)), None).map(|v| read(&v))
 }
 
-/// The file itself, as text mpv can read.
 pub fn fetch(key: &str, file: u64) -> Result<Vec<u8>, String> {
     let web = Web::new();
     let v = call(&web, key, &format!("{API}/download"), Some(&json!({"file_id": file}).to_string()))?;

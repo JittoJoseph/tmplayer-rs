@@ -1,31 +1,23 @@
-//! The mouse wheel as a volume knob. egui spreads a notch over many frames, which is right for a
-//! page and wrong for a number, so this counts what the wheel itself reported.
+//! The mouse wheel as a volume knob.
 
 use std::time::{Duration, Instant};
 
 use egui::{Event, MouseWheelSource, MouseWheelUnit, TouchPhase};
 
-/// What one notch changes, in percent: as much as the arrow keys.
 const NOTCH: f64 = 5.0;
-/// How far fingers go on a touchpad for as much as a notch.
 const POINTS: f32 = 50.0;
-/// After so long without a turn, the next one is a new one.
 const PAUSE: Duration = Duration::from_millis(400);
-/// As loud as the video was made. What is over it is made louder.
 const FULL: f64 = 100.0;
 const MOST: f64 = 130.0;
 
 #[derive(Default)]
 pub struct Wheel {
-    /// Where the volume is, with the part of a percent that a slow finger gathers.
     level: f64,
-    /// How far this turn goes up: over 100 only if it began there.
     top: f64,
     last: Option<Instant>,
 }
 
 impl Wheel {
-    /// The volume after these events, if they turn the wheel. `now` is the volume before them.
     pub fn turn(&mut self, events: &[Event], now: f64, at: Instant) -> Option<f64> {
         let by: f64 = events.iter().filter_map(notches).sum();
         if by == 0.0 {
@@ -45,7 +37,6 @@ impl Wheel {
 
 fn notches(e: &Event) -> Option<f64> {
     let Event::MouseWheel { unit, delta, phase: TouchPhase::Move, source, modifiers } = e else { return None };
-    // With a key held it is for something else, and what rolls on after the fingers left is not meant.
     if modifiers.any() || *source == MouseWheelSource::Momentum || !delta.y.is_finite() || delta.y == 0.0 {
         return None;
     }
@@ -88,7 +79,6 @@ mod tests {
     fn fast_notches_count_as_much_as_slow_ones() {
         let (mut w, t) = (Wheel::default(), Instant::now());
         assert_eq!(w.turn(&[lines(-1.0), lines(-1.0), lines(-1.0)], 60.0, t), Some(45.0));
-        // mpv has not told of them yet.
         assert_eq!(w.turn(&[lines(-1.0)], 60.0, after(16, t)), Some(40.0));
     }
 

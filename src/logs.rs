@@ -1,4 +1,4 @@
-//! A log file that starts over when it gets big. Names of chats and videos are not written to it.
+//! A log file that starts over when it gets big.
 
 use std::fs::{File, OpenOptions};
 use std::io::Write;

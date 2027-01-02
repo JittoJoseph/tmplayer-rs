@@ -1,5 +1,4 @@
-//! Telegram on one side, the UI on the other. The UI reads [`Model`] and calls [`Core`]'s methods,
-//! none of which wait; answers land in the model from TDLib's thread and wake the UI.
+//! Telegram on one side, the UI on the other.
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
@@ -21,7 +20,6 @@ use crate::td::{int, Answer, Td};
 const API_ID: &str = env!("TG_API_ID");
 const API_HASH: &str = env!("TG_API_HASH");
 const PAGE: i64 = 100;
-/// The two kinds of message a video comes in.
 const FILTERS: [&str; 2] = ["searchMessagesFilterVideo", "searchMessagesFilterDocument"];
 const WAIT: Duration = Duration::from_secs(30);
 
@@ -30,13 +28,10 @@ pub enum Auth {
     #[default]
     Starting,
     Phone,
-    /// A link to show as a QR code, for a phone that is signed in to scan.
     Qr(String),
-    /// Where Telegram says it sent the code, and how many digits it has, 0 if that is not known.
     Code(String, usize),
     Password(String),
     Ready,
-    /// The session is open in the other app.
     Busy,
     Failed(String),
     Closed,
@@ -48,13 +43,9 @@ pub struct Chat {
     pub title: String,
     pub photo: Picture,
     pub order: i64,
-    /// The chat does not allow what is in it to be saved.
     pub locked: bool,
-    /// Telegram's search leaves these out, and so do the lists here.
     pub secret: bool,
-    /// Which of Telegram's seven colours it has where it has no photo.
     pub colour: u8,
-    /// The same as Telegram told it, which may be one of its newer colours.
     pub accent: i64,
 }
 
@@ -66,7 +57,6 @@ pub enum FeedKey {
 
 const SAVED: &str = "Saved Messages";
 
-/// Telegram's newer colours, and the one of the first seven each is most like.
 fn accents(v: &Value) -> HashMap<i64, u8> {
     v.as_array().into_iter().flatten().filter_map(|c| Some((c["id"].as_i64()?, c["built_in_accent_color_id"].as_u64().filter(|n| *n < 7)? as u8))).collect()
 }
@@ -78,7 +68,6 @@ fn colour(accent: i64, chat: i64, newer: &HashMap<i64, u8>) -> u8 {
     }
 }
 
-/// The chat with oneself has one's own name at TDLib, and another one in every Telegram app.
 fn named(c: &Chat) -> Chat {
     let mut c = c.clone();
     if c.id == crate::shelf::saved() {
@@ -88,7 +77,6 @@ fn named(c: &Chat) -> Chat {
 }
 
 impl FeedKey {
-    /// Whether Telegram would find this video here: each word begins one in its name or caption.
     fn wants(&self, v: &Video) -> bool {
         let query = match self {
             FeedKey::Chat(chat, _) if *chat != v.chat => return false,
@@ -97,7 +85,6 @@ impl FeedKey {
         let words = |s: &str| s.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect::<Vec<_>>();
         let asked = words(&query);
         if asked.is_empty() {
-            // Of a query of signs alone it is not known what Telegram makes.
             return query.trim().is_empty();
         }
         let has = words(&format!("{} {} {}", v.title, v.file_name, v.caption).to_lowercase());
@@ -109,7 +96,6 @@ impl FeedKey {
 struct Cursor {
     filter: &'static str,
     next: Value,
-    /// Everything newer than this has been seen by this cursor.
     frontier: i64,
     done: bool,
 }
@@ -120,7 +106,6 @@ pub struct Feed {
     seen: HashSet<(i64, i64)>,
     cursors: Vec<Cursor>,
     waiting: usize,
-    /// How many of `items` no later page can slip something between.
     pub shown: usize,
     pub error: Option<String>,
     used: u64,
@@ -171,7 +156,6 @@ impl Feed {
                     Value::String(s) => s.is_empty(),
                     n => int(n) == 0,
                 };
-                // The same place twice would go round for ever.
                 c.done = over || next == c.next;
                 c.next = next;
                 for v in messages.iter().filter_map(Video::from_message) {
@@ -184,7 +168,6 @@ impl Feed {
         self.settle(everywhere);
     }
 
-    /// A video that came in since the list was asked for. Returns whether it is new here.
     fn add(&mut self, v: &Video, everywhere: bool) -> bool {
         let new = self.seen.insert((v.chat, v.message));
         if new {
@@ -217,23 +200,19 @@ impl Feed {
 pub struct Model {
     accents: HashMap<i64, u8>,
     pub auth: Auth,
-    /// What went wrong with the last thing typed while signing in.
     pub auth_error: Option<String>,
     pub auth_busy: bool,
     chats: HashMap<i64, Chat>,
     order: Vec<i64>,
     order_stale: bool,
     feeds: HashMap<FeedKey, Feed>,
-    /// Videos from the history, asked for again in this run. `None` is one on its way or gone.
     fresh: HashMap<String, Option<Arc<Video>>>,
     pub online: bool,
-    /// When the newest videos were last asked for again, in seconds since 1970.
     caught_up: u64,
     pub me: String,
 }
 
 impl Model {
-    /// The chats, in Telegram's own order.
     pub fn chats(&mut self) -> Vec<Chat> {
         if std::mem::take(&mut self.order_stale) {
             self.order = self.chats.values().filter(|c| c.order > 0).map(|c| c.id).collect();
@@ -242,19 +221,16 @@ impl Model {
         self.order.iter().filter_map(|id| self.chats.get(id)).map(named).collect()
     }
 
-    /// Chats that are not on the main list, as archived ones are, by name.
     pub fn chats_beside(&self, wanted: impl Fn(i64) -> bool) -> Vec<Chat> {
         let mut all: Vec<Chat> = self.chats.values().filter(|c| c.order <= 0 && !c.secret && wanted(c.id)).map(named).collect();
         all.sort_by(|a, b| (&a.title, a.id).cmp(&(&b.title, b.id)));
         all
     }
 
-    /// Whether TDLib knows this chat by now, and can be asked about it.
     pub fn knows(&self, id: i64) -> bool {
         self.chats.contains_key(&id)
     }
 
-    /// Keeps a list that is still looked at from making room for others.
     pub fn keep(&mut self, key: &FeedKey) {
         if let Some(f) = self.feeds.get_mut(key) {
             f.used = now();
@@ -272,9 +248,7 @@ impl Model {
         self.feeds.get(key)
     }
 
-    /// Puts the video of a message that just came in on every list it belongs to.
     fn arrived(&mut self, m: &Value) -> bool {
-        // One still being sent gets another number once it is.
         if !m["sending_state"].is_null() || !m["scheduling_state"].is_null() {
             return false;
         }
@@ -291,9 +265,7 @@ impl Model {
         new
     }
 
-    /// What an `updateDeleteMessages` took out of the lists.
     fn deleted(&mut self, v: &Value) -> HashSet<(i64, i64)> {
-        // Otherwise TDLib only forgets them, and they are still in the chat.
         if v["is_permanent"] != true || v["from_cache"] == true {
             return HashSet::new();
         }
@@ -317,25 +289,19 @@ impl Model {
     }
 }
 
-/// News for the UI that is not a state but a moment.
 pub enum Note {
-    /// A video is fresh from Telegram and can be played.
     Play(Box<Video>),
     Problem(String),
     Done(String),
-    /// Messages that were deleted, by chat and number.
     Gone(HashSet<(i64, i64)>),
 }
 
 pub struct Places {
     pub natives: PathBuf,
-    /// Settings, history and logs of this app.
     pub home: PathBuf,
     database: PathBuf,
     files: PathBuf,
-    /// Whether the session belongs to the Kotlin app as well.
     pub shared: bool,
-    /// Shows the list of the last run and never goes to Telegram, to look at pages with.
     pub offline: bool,
 }
 
@@ -343,7 +309,6 @@ impl Places {
     /// Uses the session the Kotlin app is signed in with when there is one. Only one of the two can
     /// have it open at a time, which TDLib sees to with a lock.
     pub fn find(natives: PathBuf, home: Option<PathBuf>, own: bool, offline: bool) -> Places {
-        // Settings kept elsewhere have their files with them.
         let cache = home.as_ref().map_or_else(os::cache, |h| h.join("cache"));
         let home = home.unwrap_or_else(os::home);
         let (old, old_cache, elsewhere) = os::other_app();
@@ -367,7 +332,6 @@ impl Places {
         self.shared.then(|| self.database.parent()).flatten()
     }
 
-    /// A copy of the shared session from before this app first touched it.
     fn back_up(&self) -> std::io::Result<()> {
         let to = self.home.join("session-before-first-use");
         if !self.shared || to.exists() {
@@ -391,16 +355,13 @@ fn in_use(log: &Path) -> bool {
     match std::fs::OpenOptions::new().read(true).write(true).open(log) {
         // Dropping the file lets go of the lock.
         Ok(f) => matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)),
-        // A file that is not there yet is nobody's.
         Err(e) => os::is_held(&e),
     }
 }
 
-/// Where the Kotlin app was told to keep its cache, from its `desktop.properties`.
 fn chosen_root(properties: &str) -> Option<PathBuf> {
     ["cache_root=", "storage_root="].iter().find_map(|name| {
         let raw = properties.lines().find_map(|l| l.trim().strip_prefix(name))?;
-        // Java escapes backslashes and colons with a backslash.
         let (mut out, mut escaped) = (String::new(), false);
         for c in raw.chars() {
             if c == '\\' && !escaped {
@@ -422,13 +383,10 @@ pub struct Core {
     model: Mutex<Model>,
     td: Mutex<Option<Arc<Td>>>,
     notes: (Sender<Note>, Receiver<Note>),
-    /// Files wanted whole, by TDLib's number: a download the viewer asked for.
     wanted: Mutex<HashMap<i32, Download>>,
-    /// Pictures that came in, for the image loader.
     pub pictures: (Sender<(i32, String)>, Receiver<(i32, String)>),
     asked_pictures: Mutex<HashSet<i32>>,
     playing: Mutex<Option<Video>>,
-    /// When Telegram last said that it holds this account back.
     slowed: Mutex<Option<Instant>>,
     wake: Box<dyn Fn() + Send + Sync>,
     closing: AtomicBool,
@@ -467,7 +425,6 @@ impl Core {
         core
     }
 
-    /// Starts TDLib, or starts it again after the other app was closed or the session ended.
     pub fn connect(self: &Arc<Core>) {
         {
             let mut m = self.model();
@@ -520,7 +477,6 @@ impl Core {
         self.td.lock().clone()
     }
 
-    /// Runs on TDLib's thread for every update.
     fn update(self: &Arc<Core>, td: &Arc<Td>, v: Value) {
         let mut wake = true;
         match v["@type"].as_str().unwrap_or("") {
@@ -606,7 +562,6 @@ impl Core {
         log::info!("telegram: {kind}");
         if kind == "authorizationStateWaitTdlibParameters" {
             if let Err(e) = self.places.back_up() {
-                // Most likely the other app holds the files, which TDLib says better below.
                 log::warn!("the session could not be copied: {e}");
             }
             let request = json!({
@@ -693,7 +648,6 @@ impl Core {
         });
     }
 
-    /// Takes one step of signing in: what was typed, or a wish for a QR code.
     pub fn sign_in(self: &Arc<Core>, request: Value) {
         let Some(td) = self.td() else { return };
         {
@@ -718,7 +672,6 @@ impl Core {
         });
     }
 
-    /// Loads the next page of a feed, or its first. Does nothing while one is on its way.
     pub fn more(self: &Arc<Core>, key: &FeedKey) {
         let Some(td) = self.td() else { return };
         let mut m = self.model();
@@ -735,7 +688,6 @@ impl Core {
         if feed.waiting > 0 || feed.done() {
             return;
         }
-        // Only the cursors holding the list back: the ones with the newest frontier.
         let front = feed.cursors.iter().filter(|c| !c.done).map(|c| c.frontier).max().unwrap_or(0);
         let due: Vec<(usize, Value)> = feed
             .cursors
@@ -764,7 +716,6 @@ impl Core {
                     let Some(feed) = m.feeds.get_mut(&key) else { return };
                     let before = feed.shown;
                     feed.take(i, everywhere, a);
-                    // A page of files with no video in it is no answer: go on by itself.
                     feed.waiting == 0 && feed.shown == before && !feed.done()
                 };
                 if again {
@@ -810,8 +761,6 @@ impl Core {
         self.more(key);
     }
 
-    /// Asks Telegram for the message again, whose file number and access are only good for now,
-    /// and says [`Note::Play`] when it is here.
     pub fn open(self: &Arc<Core>, video: &Video) {
         let Some(td) = self.td() else { return };
         let (core, title) = (self.clone(), video.title.clone());
@@ -862,9 +811,6 @@ impl Core {
         });
     }
 
-    // Streaming and the cache.
-
-    /// What to tell somebody who waits for a video.
     pub fn why_waiting(&self) -> &'static str {
         if !self.hub.streams() {
             "The video plays as soon as enough of it is here."
@@ -873,7 +819,6 @@ impl Core {
         } else if self.slowed.lock().is_some_and(|t| t.elapsed() < Duration::from_secs(600)) {
             "Telegram is slowing down this account's downloads for now. The video plays as soon as enough of it is here."
         } else if self.hub.silence() > Duration::from_secs(20) {
-            // Its server can fail to read one file for a while, and send all others.
             "Telegram is not sending this video right now. It plays by itself when Telegram does. Other videos may still work."
         } else {
             "Waiting for Telegram. The video plays as soon as enough of it is here."
@@ -940,7 +885,6 @@ impl Core {
         let gone = match rx.recv_timeout(Duration::from_secs(5)) {
             Ok(Ok(v)) if self.wanted.lock().contains_key(&v.file) => false,
             Ok(Ok(v)) => td.call(json!({"@type": "deleteFile", "file_id": v.file}), Duration::from_secs(5)).is_ok(),
-            // The message is gone, and TDLib's file with it as far as this app can reach.
             Ok(Err(_)) => true,
             Err(_) => false,
         };
@@ -965,8 +909,6 @@ impl Core {
         });
     }
 
-    // Downloads.
-
     pub fn download_folder(&self) -> PathBuf {
         let set = self.store.get().settings.download_dir.clone();
         if !set.is_empty() {
@@ -975,7 +917,6 @@ impl Core {
         os::downloads().join("TMPlayer")
     }
 
-    /// Saves a copy of a video, where its chat allows one. Returns whether it does.
     pub fn download(self: &Arc<Core>, video: &Video) -> bool {
         if video.locked || self.model().chats.get(&video.chat).is_some_and(|c| c.locked) {
             self.note(Note::Problem("This chat does not allow its videos to be saved.".into()));
@@ -986,7 +927,6 @@ impl Core {
             match known {
                 Some(x) if x.error.is_none() && x.saved.as_ref().is_none_or(|p| p.exists()) => false,
                 Some(x) => {
-                    // It may be there from another chat.
                     *x = Download { video: video.clone(), added: x.added, ..Default::default() };
                     true
                 }
@@ -1052,14 +992,12 @@ impl Core {
         }
     }
 
-    /// The file number and how much is here, for a download still going.
     pub fn download_progress(&self, key: &str) -> Option<f32> {
         let file = *self.wanted.lock().iter().find(|(_, d)| d.video.key() == key)?.0;
         let s = self.hub.get(file)?;
         Some(if s.size == 0 { 0.0 } else { (s.downloaded as f64 / s.size as f64) as f32 })
     }
 
-    /// Takes a download off the list. A saved file stays where it is.
     pub fn forget_download(&self, key: &str) {
         let file = self.wanted.lock().iter().find(|(_, d)| d.video.key() == key).map(|(f, _)| *f);
         if let (Some(file), Some(td)) = (file, self.td()) {
@@ -1069,7 +1007,6 @@ impl Core {
         self.store.edit(|d| d.downloads.retain(|x| x.video.key() != key));
     }
 
-    /// Takes news of a file. Returns whether the UI may show it.
     fn file(self: &Arc<Core>, f: &Value) -> bool {
         let id = f["id"].as_i64().unwrap_or(0) as i32;
         let whole = f["local"]["is_downloading_completed"] == true;
@@ -1093,8 +1030,6 @@ impl Core {
         true
     }
 
-    // Pictures.
-
     pub fn want_picture(self: &Arc<Core>, file: i32) {
         if file == 0 {
             return;
@@ -1109,12 +1044,9 @@ impl Core {
         });
     }
 
-    // The end.
-
     pub fn sign_out(&self) {
         if let Some(td) = self.td() {
             td.send(json!({"@type": "logOut"}));
-            // The next account has other chats.
             self.store.edit(|d| d.settings.chats = Default::default());
         }
     }
@@ -1126,7 +1058,6 @@ impl Core {
         }
         self.store.flush();
         let Some(td) = self.td() else { return };
-        // Down to what Settings allow, so nothing over it stays while the app is closed.
         if self.model().auth == Auth::Ready {
             self.trim();
         }
@@ -1150,7 +1081,6 @@ fn photo(p: &Value) -> Picture {
     }
 }
 
-/// A name every system takes, from one that came from a stranger.
 fn safe_name(v: &Video) -> String {
     let given = if v.file_name.is_empty() { format!("{}.mp4", v.title) } else { v.file_name.clone() };
     let clean: String = given.chars().map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '_' } else { c }).collect();
@@ -1165,7 +1095,6 @@ fn safe_name(v: &Video) -> String {
     if stem.is_empty() || device { format!("video {}{ending}", v.message) } else { format!("{stem}{ending}") }
 }
 
-/// Copies a finished file out of TDLib's cache, never over one that is there.
 fn save(from: &Path, folder: &Path, v: &Video) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(folder)?;
     let name = safe_name(v);
@@ -1222,7 +1151,6 @@ mod tests {
         json!({"id": id, "chat_id": chat, "date": id, "content": {"@type": "messageDocument", "document": {"file_name": name, "document": {"id": 1}}}})
     }
 
-    /// A model with two chats, a secret one, and a full list for each of these.
     fn listing(keys: &[FeedKey]) -> Model {
         let mut m = Model::default();
         for (id, secret) in [(1, false), (2, false), (3, true)] {
@@ -1256,7 +1184,6 @@ mod tests {
         assert!(!m.arrived(&new), "told twice, listed once");
         let first: Vec<i64> = all.iter().map(|k| ids(&m.feeds[k])[0]).collect();
         assert_eq!(first, [60, 60, 50, 60, 50]);
-        // An older one goes where it belongs.
         assert!(m.arrived(&message(2, 45, "Other.mkv")));
         assert_eq!(ids(&m.feeds[&all[0]]), [60, 50, 45, 40]);
     }
