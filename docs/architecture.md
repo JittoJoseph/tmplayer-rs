@@ -110,8 +110,8 @@ mpv draws HDR into memory as it is and cannot turn a picture there, so `peek.rs`
 ## Titles and artwork
 
 Everything is read from names: Telegram has no titles. `names.rs` only calls something a title when
-there is good reason to, such as a year, a season or a quality; the rest stay clips, with the
-picture Telegram has. `meta.rs` then looks the title up and takes an answer only when name and year
+there is good reason to, such as a year, a season or a quality. The rest is not shown: TMPlayer is
+for titles only. `meta.rs` then looks the title up and takes an answer only when name and year
 agree, since a wrong poster is worse than none.
 
 ## Getting around with the keys

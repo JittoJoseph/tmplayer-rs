@@ -168,17 +168,6 @@ pub fn hole(ui: &Ui, r: Rect) {
     ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
 }
 
-pub fn ago(seconds: i64) -> String {
-    let many = |n: i64, what: &str| if n == 1 { format!("1 {what} ago") } else { format!("{n} {what}s ago") };
-    match seconds / 86_400 {
-        ..=0 => "Today".into(),
-        1 => "Yesterday".into(),
-        d @ 2..=29 => many(d, "day"),
-        d @ 30..=364 => many(d / 30, "month"),
-        d => many(d / 365, "year"),
-    }
-}
-
 pub fn keys(ui: &Ui) -> bool {
     ui.data(|d| d.get_temp(egui::Id::unique("keys"))).unwrap_or(false)
 }

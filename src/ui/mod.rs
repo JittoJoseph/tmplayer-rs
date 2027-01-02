@@ -23,7 +23,7 @@ use serde_json::json;
 
 use crate::core::{Auth, Chat, Core, FeedKey, Note};
 use crate::images::Images;
-use crate::media::{bytes, clock, Picture, Video};
+use crate::media::{bytes, Picture, Video};
 use crate::meta::{Details, Look, Meta, Work};
 use crate::mpv::Mpv;
 use crate::names::Name;
@@ -96,7 +96,6 @@ pub struct Screens {
     home: home::State,
     seasons: HashMap<String, u32>,
     guide: episodes::Guide,
-    clips: bool,
     ground: [f32; 3],
     tint: Color32,
     keys: bool,
@@ -216,7 +215,6 @@ impl Screens {
             home: home::State::default(),
             seasons: HashMap::new(),
             guide: Default::default(),
-            clips: false,
             ground: [theme::BACK.r() as f32, theme::BACK.g() as f32, theme::BACK.b() as f32],
             tint: theme::BACK,
             keys: false,
@@ -1311,24 +1309,6 @@ impl Screens {
         resp
     }
 
-    fn clip(&mut self, ui: &mut Ui, r: Rect, v: &Arc<Video>, row: &str, queue: &[Arc<Video>]) -> Response {
-        let n = self.names.of(v);
-        let (place, finished, length) = self.watched(v);
-        let corner = if length > 1.0 { clock(length) } else { String::new() };
-        let id = ui.scope_id().with(("clip", row, v.chat, v.message));
-        let resp = self.wide(ui, r, id, "", "w300", &v.thumb, Label { first: &n.title, second: &parts::ago(now() as i64 - v.date), over: None }, place, &corner);
-        if finished && ui.is_rect_visible(r) {
-            let c = pos2(r.right() - 18.0, r.top() + 18.0);
-            ui.painter().circle_filled(c, 12.0, theme::glass(0.86));
-            ui.painter().text(c, Align2::CENTER_CENTER, icon::CHECK, theme::icons(11.0), theme::ACCENT);
-        }
-        self.video_menu(&resp, v, queue);
-        if resp.clicked() {
-            self.play(v, queue.to_vec());
-        }
-        resp
-    }
-
     fn watched(&self, v: &Video) -> (f32, bool, f64) {
         let d = self.core.store.get();
         let w = d.seen(v).filter(|w| w.duration > 0.0);
@@ -1396,10 +1376,6 @@ impl Screens {
                 self.save(&t.copies()[0].video.clone());
             }
         });
-    }
-
-    fn video_menu(&mut self, resp: &Response, v: &Arc<Video>, queue: &[Arc<Video>]) {
-        parts::context(resp, |ui| self.video_menu_lines(ui, v, queue));
     }
 
     fn video_menu_lines(&mut self, ui: &mut Ui, v: &Arc<Video>, queue: &[Arc<Video>]) {

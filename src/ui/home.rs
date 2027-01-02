@@ -5,7 +5,7 @@ use crate::rows::Row;
 
 #[derive(Clone)]
 struct Next {
-    title: Option<Arc<Title>>,
+    title: Arc<Title>,
     video: Arc<Video>,
     place: f32,
     at: u64,
@@ -16,7 +16,6 @@ struct Rows {
     go_on: Vec<Next>,
     recent: Vec<Arc<Title>>,
     more: Arc<Vec<Row>>,
-    clips: Vec<Arc<Video>>,
 }
 
 pub struct State {
@@ -42,7 +41,7 @@ const CROSS: f32 = 0.7;
 const ON_STAGE: usize = 7;
 
 impl Screens {
-    fn make_rows(&mut self, shelf: &Arc<Shelf>) -> Rows {
+    fn make_rows(&mut self) -> Rows {
         let core = self.core.clone();
         let (left, done): (Vec<_>, Vec<_>) = {
             let d = core.store.get();
@@ -55,7 +54,7 @@ impl Screens {
         let mut go_on: Vec<Next> = vec![];
         for (video, position, duration, at) in left {
             let video = Arc::new(video);
-            let title = self.title_of(&video);
+            let Some(title) = self.title_of(&video) else { continue };
             go_on.push(Next { title, video, place: (position / duration.max(1.0)) as f32, at });
         }
         for (video, at) in done {
@@ -63,12 +62,12 @@ impl Screens {
             let (item, place) = t.next(&core.store.get());
             let seen = core.store.get().seen(&item.video).is_some_and(|w| w.finished);
             if place == 0.0 && !seen && !t.finished(&core.store.get()) {
-                go_on.push(Next { title: Some(t), video: item.video, place: 0.0, at });
+                go_on.push(Next { title: t, video: item.video, place: 0.0, at });
             }
         }
         go_on.sort_by_key(|n| std::cmp::Reverse(n.at));
         let mut seen = std::collections::HashSet::new();
-        go_on.retain(|n| seen.insert(n.title.as_ref().map_or_else(|| n.video.key(), |t| t.key.clone())));
+        go_on.retain(|n| seen.insert(n.title.key.clone()));
         go_on.truncate(16);
 
         let all = self.entries();
@@ -81,7 +80,7 @@ impl Screens {
             self.home.rows.more.clone()
         };
         self.home.had = have;
-        Rows { go_on, recent: all.iter().take(40).map(|e| e.title.clone()).collect(), more, clips: shelf.clips.iter().take(30).cloned().collect() }
+        Rows { go_on, recent: all.iter().take(40).map(|e| e.title.clone()).collect(), more }
     }
 
     pub(super) fn home(&mut self, ui: &mut Ui, f: &mut Flow) {
@@ -91,7 +90,7 @@ impl Screens {
             if self.home.stale {
                 self.entries = None;
             }
-            self.home.rows = Arc::new(self.make_rows(&shelf));
+            self.home.rows = Arc::new(self.make_rows());
             self.home.made = Some((Instant::now(), stamp));
             self.home.stale = false;
         }
@@ -107,7 +106,7 @@ impl Screens {
             self.row(ui, f, "go on", made.go_on.len(), wide, 18.0, 0, |me, ui, i, r| me.next_card(ui, r, &made.go_on[i]));
             f.y += 30.0;
         }
-        if made.recent.is_empty() && made.clips.is_empty() {
+        if made.recent.is_empty() {
             if loading {
                 self.heading_line(ui, f, "Recently added", false);
                 self.row(ui, f, "waiting", 8, poster, 18.0, 0, |_, ui, _, r| {
@@ -117,9 +116,9 @@ impl Screens {
             } else {
                 let text = error.unwrap_or_else(|| {
                     if self.core.store.get().settings.chats.all() {
-                        "No videos in your chats yet. Anything sent to you, or saved in Saved Messages, shows up here.".into()
+                        "No titles in your chats yet. Those sent to you, or saved in Saved Messages, show up here.".into()
                     } else {
-                        "No videos in the chats you chose. Settings, under Telegram, has the others.".into()
+                        "No titles in the chats you chose. Settings, under Telegram, has the others.".into()
                     }
                 });
                 let g = words(ui.painter(), &text, theme::body(16.0), theme::SOFT, 520.0, 4);
@@ -146,25 +145,12 @@ impl Screens {
         for r in made.more.iter() {
             section(self, ui, f, &r.id, &r.name, &r.titles, r.whole.then(|| (Page::Browse, Pick::of_row(&r.name))));
         }
-        if !made.clips.is_empty() {
-            self.heading_line(ui, f, "Other videos", false);
-            self.row(ui, f, "clips", made.clips.len(), wide + vec2(0.0, 30.0), 18.0, 0, |me, ui, i, r| me.clip(ui, r, &made.clips[i], "home", &[]));
-            f.y += 30.0;
-        }
     }
 
     fn next_card(&mut self, ui: &mut Ui, r: Rect, n: &Next) -> Response {
         let id = ui.scope_id().with(("next", n.video.chat, n.video.message));
         let name = self.names.of(&n.video);
-        let Some(t) = &n.title else {
-            let video = self.core.fresh(&n.video);
-            let resp = self.wide(ui, r, id, "", "w300", &video.thumb, Label { first: &name.title, second: "", over: Some(None) }, n.place, "");
-            self.video_menu(&resp, &n.video, &[]);
-            if resp.clicked() {
-                self.play(&n.video, vec![]);
-            }
-            return resp;
-        };
+        let t = &n.title;
         let work = self.work(&t.name).here();
         let episode = if t.show() { self.episode(&name, work.as_deref()) } else { None };
         let (art, size) = match (&episode, &work) {

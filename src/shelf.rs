@@ -25,7 +25,6 @@ pub struct Title {
 #[derive(Clone, Debug, Default)]
 pub struct Shelf {
     pub titles: Vec<Arc<Title>>,
-    pub clips: Vec<Arc<Video>>,
 }
 
 #[derive(Default)]
@@ -94,14 +93,10 @@ fn gather_for(names: &mut Names, videos: &[Arc<Video>], saved: i64) -> Shelf {
     }
     let mut at: HashMap<String, usize> = HashMap::new();
     let mut titles: Vec<Title> = vec![];
-    let mut clips = vec![];
     for v in videos {
         let shown = first.get(v.unique.as_str()).copied().unwrap_or(v);
         let name = names.of(shown);
         if !name.known {
-            if v.key() == shown.key() {
-                clips.push(v.clone());
-            }
             continue;
         }
         names.0.insert((v.chat, v.message), name.clone());
@@ -131,7 +126,7 @@ fn gather_for(names: &mut Names, videos: &[Arc<Video>], saved: i64) -> Shelf {
         t.items.sort_by_key(|i| Reverse((i.video.date, i.video.message)));
     }
     titles.sort_by_key(|t| Reverse(t.items[0].video.date));
-    Shelf { titles: titles.into_iter().map(Arc::new).collect(), clips }
+    Shelf { titles: titles.into_iter().map(Arc::new).collect() }
 }
 
 impl Title {
@@ -232,7 +227,7 @@ mod tests {
     #[test]
     fn copies_and_episodes_come_together() {
         let s = shelf();
-        assert_eq!((s.titles.len(), s.clips.len()), (2, 1));
+        assert_eq!(s.titles.len(), 2, "IMG_0001 is no title");
         let (show, one) = (&s.titles[0], &s.titles[1]);
         assert_eq!(show.episodes().keys().copied().collect::<Vec<_>>(), [(1, 1), (1, 2), (2, 1)]);
         assert_eq!(one.copies().iter().map(|i| i.video.message).collect::<Vec<_>>(), [4, 7]);
@@ -278,17 +273,17 @@ mod tests {
         let shown = |saved| {
             let s = gather_for(&mut Names::default(), &all, saved);
             assert_eq!(s.titles.len(), 1);
-            (s.titles[0].copies_for(saved).iter().map(|i| i.video.message).collect::<Vec<_>>(), s.clips.iter().map(|v| v.message).collect::<Vec<_>>())
+            s.titles[0].copies_for(saved).iter().map(|i| i.video.message).collect::<Vec<_>>()
         };
-        assert_eq!(shown(ME), (vec![3, 7, 6, 5], vec![4]), "the one in Saved Messages, though it is the oldest");
-        assert_eq!(shown(0), (vec![9, 7, 6, 5], vec![4]), "else the newest");
+        assert_eq!(shown(ME), vec![3, 7, 6, 5], "the one in Saved Messages, though it is the oldest");
+        assert_eq!(shown(0), vec![9, 7, 6, 5], "else the newest");
     }
 
     #[test]
     fn a_file_goes_by_the_chat_that_says_what_it_is() {
         let all = [sent(1, 9, "a", ""), sent(2, 8, "a", "Night.Train.2020.1080p.WEBRip.mkv")];
         let s = gather_for(&mut Names::default(), &all, 0);
-        assert_eq!((s.titles.len(), s.clips.len()), (1, 0));
+        assert_eq!(s.titles.len(), 1);
         assert_eq!(s.titles[0].copies_for(0).iter().map(|i| i.video.message).collect::<Vec<_>>(), [9]);
     }
 

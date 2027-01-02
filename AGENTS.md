@@ -16,6 +16,9 @@ Read [docs/architecture.md](docs/architecture.md) before touching `gfx`, `mpv`, 
   files. Here is a check of the Mac side on Windows that needs no Mac, all but the linking:
   `cargo check --target aarch64-apple-darwin`, with `CC_aarch64_apple_darwin` set to any program that
   makes an empty file. Pushing a branch builds, tests and opens both on GitHub.
+- **Titles only.** A video that is no title has no place on any page.
+- **Few comments.** One only where the code cannot say it: what would break, or what a system does
+  oddly. One or two lines, and none that repeats the code.
 - **Writing:** no em dashes or en dashes anywhere. In what people read, it is a "video".
 - **Before a commit:** `cargo test`, no warnings, and for anything near playback the benchmark:
 

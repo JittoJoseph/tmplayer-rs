@@ -120,7 +120,6 @@ impl Screens {
         ui.painter().galley(pos2(r.center().x, r.top() + size + 14.0), g, theme::TEXT);
         if resp.clicked() {
             self.query.clear();
-            self.clips = false;
             self.go(Page::Chat(c.id));
         }
         resp
@@ -160,7 +159,7 @@ impl Screens {
             self.core.refresh(&key);
         }
         f.y += 106.0;
-        self.results(ui, f, &key, "This chat has no videos");
+        self.results(ui, f, &key, "This chat has no titles");
     }
 
     pub(super) fn search(&mut self, ui: &mut Ui, f: &mut Flow) {
@@ -184,7 +183,7 @@ impl Screens {
             }
             return;
         }
-        self.results(ui, f, &FeedKey::Everywhere(query), "No video with that name");
+        self.results(ui, f, &FeedKey::Everywhere(query), "No title with that name");
     }
 
     fn posters(&mut self, ui: &mut Ui, f: &mut Flow, list: &[Arc<Title>], id: &str) {
@@ -197,34 +196,22 @@ impl Screens {
             Some(x) => (x.videos().to_vec(), x.loading(), x.done(), x.error.clone()),
             None => (vec![], false, false, None),
         };
+        let read = videos.len();
         let videos = if matches!(key, FeedKey::Everywhere(_)) { self.from_sources(videos) } else { videos };
         let shelf = self.shelf(key, &videos);
-        let both = !shelf.titles.is_empty() && !shelf.clips.is_empty();
-        let clips = if both { self.clips } else { shelf.titles.is_empty() };
-        if both {
-            if let Some(i) = parts::segments(ui, f.at(f.gutter), &["Titles", "Clips"], usize::from(clips)).0 {
-                self.clips = i == 1;
-            }
-            f.y += 62.0;
-        }
-        if clips {
-            let mut queue = shelf.clips.clone();
-            queue.sort_by_key(|v| (v.chat, v.message));
-            let least = (f.width * 0.17).clamp(210.0, 320.0);
-            self.cells(ui, f, shelf.clips.len(), least, |w| w * 9.0 / 16.0 + 38.0, |me, ui, i, r| me.clip(ui, r, &shelf.clips[i], "feed", &queue));
-        } else {
-            self.posters(ui, f, &shelf.titles, "feed");
-        }
+        // A chat with thousands of videos and hardly a title is not read to its end.
+        let stop = done || read >= 3000.max(shelf.titles.len() * 50);
+        self.posters(ui, f, &shelf.titles, "feed");
         if let Some(e) = &error {
             self.line(ui, f, e);
-        } else if done && videos.is_empty() {
+        } else if stop && shelf.titles.is_empty() {
             self.blank(ui, f, icon::SEARCH, empty, "");
         }
         let near = f.origin.y + f.y < f.screen.bottom() + 900.0;
-        if near && !loading && !done {
+        if near && !loading && !stop {
             self.core.more(key);
         }
-        if !done {
+        if !stop {
             let r = Rect::from_center_size(pos2(f.origin.x + f.width / 2.0, f.origin.y + f.y + 24.0), egui::Vec2::splat(28.0));
             if r.intersects(f.screen) {
                 egui::Spinner::new().size(28.0).color(theme::SOFT).paint_at(ui, r);
