@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use egui::{pos2, vec2, Align2, Color32, CursorIcon, Key, Rect, Sense, Stroke, Ui};
+use egui::{pos2, vec2, Align2, Color32, CursorIcon, Key, Pos2, Rect, Sense, Stroke, Ui};
 
 use super::parts::{self, action, disc, option, words};
 use super::theme::{self, icon};
@@ -94,6 +94,11 @@ pub enum Ask {
     Open(Arc<Video>),
     ToggleFullscreen,
     DragWindow,
+}
+
+/// Where the way back is. On a Mac the window's own buttons come first.
+fn back(full: Rect, x: f32, fullscreen: bool) -> Pos2 {
+    full.min + if fullscreen || crate::os::OWN_FRAME { vec2(x, 44.0) } else { vec2(x.max(118.0), 32.0) }
 }
 
 impl Player {
@@ -303,7 +308,7 @@ impl Player {
         if parts::pill(ui, pos2(m.x - 92.0, m.y + 150.0), "", "Watch it here again", false, false).clicked() {
             self.end_cast(core, mpv, true);
         }
-        if keys.3 || disc(ui, full.min + vec2(50.0, 44.0), 42.0, icon::BACK, "Stop and go back (Esc)", false, false).clicked() {
+        if keys.3 || disc(ui, back(full, 50.0, false), 42.0, icon::BACK, "Stop and go back (Esc)", false, false).clicked() {
             return Ask::Close;
         }
         ui.ctx().request_repaint_after(Duration::from_secs(1));
@@ -647,7 +652,7 @@ impl Player {
         let low = Rect::from_min_max(pos2(full.left(), full.bottom() - 108.0), full.max);
         ui.interact(low, ui.scope_id().with("low"), Sense::click());
 
-        if disc(ui, pos2(full.left() + edge + 20.0, full.top() + 44.0), 42.0, icon::BACK, "Back (Esc)", false, false).clicked() {
+        if disc(ui, back(full, edge + 20.0, fullscreen), 42.0, icon::BACK, "Back (Esc)", false, false).clicked() {
             ask = Some(Ask::Close);
         }
 

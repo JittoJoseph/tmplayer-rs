@@ -73,6 +73,9 @@ unsafe extern "C" {
     fn glFramebufferTexture2D(target: u32, at: u32, kind: u32, texture: u32, level: i32);
     fn glCheckFramebufferStatus(target: u32) -> u32;
     fn glFlush();
+    fn glGetString(name: u32) -> *const c_char;
+    fn glReadPixels(x: i32, y: i32, w: i32, h: i32, format: u32, kind: u32, to: *mut c_void);
+    fn glGetError() -> u32;
 }
 
 #[link(name = "IOSurface", kind = "framework")]
@@ -280,6 +283,10 @@ impl Painter {
     fn new(mpv: Arc<Inner>, shared: &Arc<Shared>) -> Result<Painter, String> {
         let gl = gl_context()?;
         unsafe { CGLSetCurrentContext(gl) };
+        let name = unsafe { glGetString(0x1F01) };
+        if !name.is_null() {
+            log::info!("the video is drawn by {}", unsafe { CStr::from_ptr(name) }.to_string_lossy());
+        }
         // From here on what was made goes with it.
         let mut p = Painter { mpv, gl, render: std::ptr::null_mut(), link: std::ptr::null_mut(), beat: std::ptr::null_mut(), shared: std::ptr::null(), surfaces: vec![], shown: 0 };
         let api = &p.mpv.api;
@@ -361,11 +368,31 @@ impl Painter {
         let mut target = Target { fbo: s.fbo as c_int, w: size.0 as c_int, h: size.1 as c_int, format: RGBA8 as c_int };
         // A surface begins at the top, as mpv draws when it is not told to turn the picture over.
         let how = [RenderParam { kind: GL_TARGET, data: (&raw mut target).cast() }, RenderParam { kind: 0, data: std::ptr::null_mut() }];
+        let t0 = std::time::Instant::now();
         let r = unsafe { (self.mpv.api.render)(self.render, how.as_ptr()) };
         if r < 0 {
             return Err(format!("mpv did not draw: {r}"));
         }
         unsafe { glFlush() };
+        if log::log_enabled!(log::Level::Debug) {
+            // PROBE: to be removed.
+            let t1 = t0.elapsed();
+            let (mut gl_px, mut raw) = ([0u8; 4], [0u8; 4]);
+            unsafe {
+                let e0 = glGetError();
+                glBindFramebuffer(FRAMEBUFFER, s.fbo);
+                glReadPixels(size.0 as i32 / 3, size.1 as i32 / 2, 1, 1, BGRA, PACKED, gl_px.as_mut_ptr().cast());
+                let e1 = glGetError();
+                glBindFramebuffer(FRAMEBUFFER, 0);
+                let l = s.surface.lock(objc2_io_surface::IOSurfaceLockOptions::ReadOnly, std::ptr::null_mut());
+                let at = s.surface.base_address().as_ptr() as *const u8;
+                let at = at.add(s.surface.bytes_per_row() * (size.1 as usize / 2) + size.0 as usize / 3 * 4);
+                std::ptr::copy_nonoverlapping(at, raw.as_mut_ptr(), 4);
+                s.surface.unlock(objc2_io_surface::IOSurfaceLockOptions::ReadOnly, std::ptr::null_mut());
+                let b = layer.frame();
+                log::debug!("probe {size:?} surface {i} render {t1:?} gl {gl_px:?} raw {raw:?} lock {l} errors {e0:#x} {e1:#x} layer {}x{} hidden {} super {}", b.size.width, b.size.height, layer.isHidden(), layer.superlayer().is_some());
+            }
+        }
         let object: &AnyObject = unsafe { &*(s.at() as *const AnyObject) };
         at_once(|| unsafe { layer.setContents(Some(object)) });
         // This thread has no event loop that would send it on its way.
