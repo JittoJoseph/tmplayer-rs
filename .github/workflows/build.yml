@@ -27,7 +27,6 @@ env:
 
 jobs:
   windows:
-    if: false
     runs-on: windows-2025
     timeout-minutes: 20
     defaults:
@@ -50,6 +49,8 @@ jobs:
         run: ./scripts/fetch-natives.ps1
       # Together: the program and its tests share nearly everything.
       - name: Build
+        env:
+          CARGO_LOG: cargo::core::compiler::fingerprint=info
         run: cargo build --release --locked --bins --tests
       - name: Test
         run: cargo test --release --locked
@@ -74,12 +75,6 @@ jobs:
   macos:
     runs-on: macos-26
     timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        how: [usual, software, dumb]
-    env:
-      HOW: ${{ matrix.how }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -106,13 +101,13 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: macos-shots-${{ matrix.how }}
+          name: macos-shots
           path: shots
           if-no-files-found: ignore
           retention-days: 7
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: macos-${{ matrix.how }}
+          name: macos
           path: dist/release
           compression-level: 0
           retention-days: 7

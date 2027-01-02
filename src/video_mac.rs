@@ -73,7 +73,7 @@ unsafe extern "C" {
     fn glBindFramebuffer(target: u32, fbo: u32);
     fn glFramebufferTexture2D(target: u32, at: u32, kind: u32, texture: u32, level: i32);
     fn glCheckFramebufferStatus(target: u32) -> u32;
-    fn glFinish();
+    fn glFlush();
     fn glGetString(name: u32) -> *const c_char;
 }
 
@@ -284,7 +284,16 @@ impl Painter {
         unsafe { CGLSetCurrentContext(gl) };
         let name = unsafe { glGetString(RENDERER) };
         if !name.is_null() {
-            log::info!("the video is drawn by {}", unsafe { CStr::from_ptr(name) }.to_string_lossy());
+            let name = unsafe { CStr::from_ptr(name) }.to_string_lossy();
+            log::info!("the video is drawn by {name}");
+            // Without a graphics chip, as in a virtual machine, macOS draws with the processor. mpv's
+            // usual shaders are slow there, and leave out parts of the picture or all of it.
+            if name.contains("Software") {
+                let r = unsafe { (mpv.api.set_option_string)(mpv.handle, c"gpu-dumb-mode".as_ptr(), c"yes".as_ptr()) };
+                if r < 0 {
+                    log::warn!("mpv does not take the simple way to draw: {r}");
+                }
+            }
         }
         // From here on what was made goes with it.
         let mut p = Painter { mpv, gl, render: std::ptr::null_mut(), link: std::ptr::null_mut(), beat: std::ptr::null_mut(), shared: std::ptr::null(), surfaces: vec![], shown: 0 };
@@ -371,25 +380,7 @@ impl Painter {
         if r < 0 {
             return Err(format!("mpv did not draw: {r}"));
         }
-        // The compositor shows what is in the surface, finished or not: after glFlush alone it was
-        // black where the processor does the drawing. This thread has nothing else to do but wait.
-        unsafe { glFinish() };
-        if log::log_enabled!(log::Level::Debug) {
-            let mut seen = std::collections::HashSet::new();
-            unsafe {
-                let l = s.surface.lock(objc2_io_surface::IOSurfaceLockOptions::ReadOnly, std::ptr::null_mut());
-                let (base, row) = (s.surface.base_address().as_ptr() as *const u8, s.surface.bytes_per_row());
-                for y in (size.1 as usize * 3 / 10..size.1 as usize * 7 / 10).step_by(7) {
-                    for x in (size.0 as usize * 3 / 10..size.0 as usize * 7 / 10).step_by(7) {
-                        let px = std::slice::from_raw_parts(base.add(y * row + x * 4), 4);
-                        seen.insert([px[0] >> 5, px[1] >> 5, px[2] >> 5, px[3] >> 5]);
-                    }
-                }
-                s.surface.unlock(objc2_io_surface::IOSurfaceLockOptions::ReadOnly, std::ptr::null_mut());
-                let b = layer.frame();
-                log::debug!("probe {size:?} surface {i} of {} colours {} lock {l} layer {}x{} at {},{} hidden {} opacity {} super {:?}", self.surfaces.len(), seen.len(), b.size.width, b.size.height, b.origin.x, b.origin.y, layer.isHidden(), layer.opacity(), layer.superlayer().map(|l| (l.frame().size.width, l.sublayers().map(|s| s.count()))));
-            }
-        }
+        unsafe { glFlush() };
         let object: &AnyObject = unsafe { &*(s.at() as *const AnyObject) };
         at_once(|| unsafe { layer.setContents(Some(object)) });
         // This thread has no event loop that would send it on its way.
