@@ -129,7 +129,8 @@ is on its way out takes no clicks and no keys.
 - **Pages.** The shapes of the last frame of the old page are kept and drawn once more, fainter
   each time, over the new one. The new one is the real one from its first frame on.
 - **Videos.** The title's picture goes dark while a video opens, and lifts from it once there is a
-  frame. On the way out it goes dark with the controls as they were.
+  frame. On the way out it goes dark with the controls as they were. Windows then leaves fullscreen.
+  A Mac stays in it, since macOS would shrink a black window for a second or more.
 - **Subtitles** move up with the controls, half a percent at a time.
 - **At rest nothing is drawn.** `motion` asks for the next frame only until it has arrived.
 - **Reduced motion** in the system's settings makes every one of these take no time.
