@@ -33,7 +33,8 @@ the top does that at once. Updates are signed, and one that does not start is ta
 - Works from the sofa: arrows, Enter and Esc reach everything.
 - Signs in with a QR code or a phone number. If TMPlayer is already on the computer, its sign in is used.
 - Brings copies of one title together and episodes into series, by reading their file names.
-- Searches all your chats at once. The videos of a single chat are under Settings, Telegram.
+- Searches all your chats at once. The videos of a single chat are under Settings, Telegram. So is the
+  choice of which chats the library is made from.
 - Streams from Telegram while it downloads, seeks anywhere, and continues where you stopped.
 - Shows a picture of the place under the pointer on the seek bar, also while it still streams.
 - Goes on to the next episode, and offers to skip an intro that is marked as a chapter.

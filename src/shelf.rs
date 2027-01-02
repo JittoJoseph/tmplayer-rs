@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use crate::media::Video;
 use crate::names::{parse, Name};
-use crate::store::{Data, Watch};
+use crate::store::{Data, Sources, Watch};
 
 #[derive(Clone, Debug)]
 pub struct Item {
@@ -77,6 +77,14 @@ fn quality(i: &Item) -> u8 {
         Some("720p") => 2,
         Some(_) => 1,
         None => 0,
+    }
+}
+
+/// Leaves out what is from a chat that is not wanted, unless that is all there is: a video the
+/// viewer began there still has a title.
+pub fn wanted(items: &mut Vec<Item>, from: &Sources) {
+    if items.iter().any(|i| from.takes(i.video.chat)) {
+        items.retain(|i| from.takes(i.video.chat));
     }
 }
 
@@ -256,6 +264,22 @@ mod tests {
 
     fn sent(chat: i64, message: i64, unique: &str, name: &str) -> Arc<Video> {
         Arc::new(Video { chat, unique: unique.into(), ..(*v(message, name)).clone() })
+    }
+
+    #[test]
+    fn a_chat_that_is_not_wanted_gives_no_versions() {
+        let from = |chat: i64| Item { video: Arc::new(Video { chat, ..Default::default() }), name: Arc::new(parse("Harbour.2020.1080p.mkv", "", 0, 0)) };
+        let left = |chats: &[i64], s: &Sources| {
+            let mut items: Vec<Item> = chats.iter().map(|c| from(*c)).collect();
+            wanted(&mut items, s);
+            items.iter().map(|i| i.video.chat).collect::<Vec<_>>()
+        };
+        let mut s = Sources::default();
+        assert_eq!(left(&[1, 2, 3], &s), [1, 2, 3]);
+        s.set(2, false);
+        assert_eq!(left(&[1, 2, 3], &s), [1, 3]);
+        assert_eq!(left(&[2], &s), [2], "all there is of it");
+        assert_eq!(left(&[], &s), [] as [i64; 0]);
     }
 
     #[test]

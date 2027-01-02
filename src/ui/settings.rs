@@ -34,6 +34,17 @@ fn size_of(scale: f32) -> usize {
     (0..SIZES.len()).min_by(|a, b| (SIZES[*a].1 - scale).abs().total_cmp(&(SIZES[*b].1 - scale).abs())).unwrap_or(1)
 }
 
+/// The switch at the right end of a row that is pressed as a whole.
+pub(super) fn knob(ui: &Ui, resp: &Response, right: egui::Pos2, on: bool, text: &str) {
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, text));
+    let t = ui.ctx().animate_bool_with_time(resp.id, on, 0.14);
+    let up = lift(ui, resp, parts::keys(ui));
+    let track = Rect::from_center_size(right - vec2(23.0, 0.0), vec2(46.0, 27.0));
+    ui.painter().rect_filled(track, 13.5, parts::mix(Color32::from_gray(62 + (22.0 * up) as u8), theme::ACCENT, t));
+    ui.painter().circle_filled(pos2(track.left() + 13.5 + 19.0 * t, track.center().y), 10.0, parts::mix(Color32::from_gray(225), theme::INK, t));
+    parts::halo(ui, resp, track, 13.5);
+}
+
 /// The rows of a part, one under the other with a line between them.
 struct Rows {
     left: f32,
@@ -71,13 +82,7 @@ impl Rows {
         if resp.clicked() {
             *on = !*on;
         }
-        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, *on, text));
-        let t = ui.ctx().animate_bool_with_time(resp.id, *on, 0.14);
-        let up = lift(ui, &resp, parts::keys(ui));
-        let track = Rect::from_center_size(pos2(r.right() - 23.0, r.center().y), vec2(46.0, 27.0));
-        ui.painter().rect_filled(track, 13.5, parts::mix(Color32::from_gray(62 + (22.0 * up) as u8), theme::ACCENT, t));
-        ui.painter().circle_filled(pos2(track.left() + 13.5 + 19.0 * t, track.center().y), 10.0, parts::mix(Color32::from_gray(225), theme::INK, t));
-        parts::halo(ui, &resp, track, 13.5);
+        knob(ui, &resp, pos2(r.right(), r.center().y), *on, text);
     }
 
     /// Something to press. Returns whether it was.
@@ -280,6 +285,11 @@ impl Screens {
         };
         if rows.button(ui, "Chats", "Look through the videos of one chat.", "Open") {
             self.go(Page::Chats);
+        }
+        let now = core.store.get().settings.chats.words();
+        if rows.button(ui, "Chats in your library", &now, "Choose") {
+            self.chat_filter.clear();
+            self.go(Page::Sources);
         }
         let state = if online { "Connected" } else { "Connecting to Telegram" };
         let shared = if core.places.shared { ". Shared with the other TMPlayer on this computer, which would be signed out too." } else { "" };

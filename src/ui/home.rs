@@ -102,11 +102,8 @@ impl Screens {
             self.home.stale = false;
         }
         let made = self.home.rows.clone();
-        let (loading, error) = {
-            let m = self.core.model();
-            let feed = m.feed(&FeedKey::Everywhere(String::new()));
-            (feed.is_none_or(|f| !f.done()), feed.and_then(|f| f.error.clone()))
-        };
+        let loading = self.far == Far::Coming;
+        let error = self.core.model().feed(&FeedKey::Everywhere(String::new())).and_then(|f| f.error.clone());
 
         self.stage(ui, f, &made.recent, loading);
         let w = self.poster_width(f);
@@ -124,7 +121,13 @@ impl Screens {
                     ui.interact(r, ui.scope_id().with("nothing"), Sense::hover())
                 });
             } else {
-                let text = error.unwrap_or_else(|| "No videos in your chats yet. Anything sent to you, or saved in Saved Messages, shows up here.".into());
+                let text = error.unwrap_or_else(|| {
+                    if self.core.store.get().settings.chats.all() {
+                        "No videos in your chats yet. Anything sent to you, or saved in Saved Messages, shows up here.".into()
+                    } else {
+                        "No videos in the chats you chose. Settings, under Telegram, has the others.".into()
+                    }
+                });
                 let g = words(ui.painter(), &text, theme::body(16.0), theme::SOFT, 520.0, 4);
                 ui.painter().galley(f.at(f.gutter), g, theme::SOFT);
                 f.y += 80.0;

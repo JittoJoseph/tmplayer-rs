@@ -1,6 +1,6 @@
 //! What the app remembers between runs, in one JSON file written whole or not at all.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -30,6 +30,46 @@ pub struct Settings {
     pub subtitles_key: String,
     /// x, y, width, height in pixels, and whether it was maximised.
     pub window: Option<(i32, i32, u32, u32, bool)>,
+    pub chats: Sources,
+}
+
+/// Which chats the library is made from: all but some, or only some.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Sources {
+    pub only: bool,
+    pub chats: BTreeSet<i64>,
+}
+
+impl Sources {
+    pub fn all(&self) -> bool {
+        !self.only && self.chats.is_empty()
+    }
+
+    pub fn takes(&self, chat: i64) -> bool {
+        self.chats.contains(&chat) == self.only
+    }
+
+    pub fn set(&mut self, chat: i64, on: bool) {
+        if on == self.only {
+            self.chats.insert(chat);
+        } else {
+            self.chats.remove(&chat);
+        }
+    }
+
+    pub fn words(&self) -> String {
+        let n = match self.chats.len() {
+            1 => "1 chat".to_string(),
+            n => format!("{n} chats"),
+        };
+        match (self.only, self.chats.is_empty()) {
+            (false, true) => "Every chat, and those you join later.".into(),
+            (false, false) => format!("All but {n}. Those you join later are in too."),
+            (true, true) => "No chat yet. Turn on the ones you want.".into(),
+            (true, false) => format!("Only {n}. Those you join later stay out until you turn them on."),
+        }
+    }
 }
 
 impl Default for Settings {
@@ -48,6 +88,7 @@ impl Default for Settings {
             artwork: true,
             subtitles_key: String::new(),
             window: None,
+            chats: Sources::default(),
         }
     }
 }
@@ -335,6 +376,33 @@ mod tests {
 
     fn video(message: i64) -> Video {
         Video { chat: 1, message, title: "A".into(), ..Default::default() }
+    }
+
+    #[test]
+    fn chats_are_left_out_or_picked() {
+        let mut s = Sources::default();
+        assert!(s.all() && s.takes(1) && s.takes(-5));
+        s.set(1, false);
+        assert!(!s.all() && !s.takes(1) && s.takes(2), "one joined later is in");
+        s.set(1, true);
+        assert_eq!(s, Sources::default());
+        let mut s = Sources { only: true, ..Default::default() };
+        assert!(!s.all() && !s.takes(1));
+        s.set(1, true);
+        assert!(s.takes(1) && !s.takes(2), "one joined later stays out");
+        assert!(s.words().starts_with("Only 1 chat."));
+        s.set(1, false);
+        s.set(2, false);
+        assert_eq!(s, Sources { only: true, ..Default::default() });
+    }
+
+    #[test]
+    fn settings_from_before_take_every_chat() {
+        let old: Settings = serde_json::from_str(r#"{"volume": 60.0}"#).unwrap();
+        assert!(old.chats.all() && old.volume == 60.0);
+        let mut new = Settings::default();
+        new.chats.set(-1001234567890123, false);
+        assert_eq!(serde_json::from_str::<Settings>(&serde_json::to_string(&new).unwrap()).unwrap().chats, new.chats);
     }
 
     #[test]

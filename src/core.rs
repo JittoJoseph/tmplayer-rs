@@ -60,6 +60,17 @@ pub enum FeedKey {
     Everywhere(String),
 }
 
+const SAVED: &str = "Saved Messages";
+
+/// The chat with oneself has one's own name at TDLib, and another one in every Telegram app.
+fn named(c: &Chat) -> Chat {
+    let mut c = c.clone();
+    if c.id == crate::shelf::saved() {
+        c.title = SAVED.into();
+    }
+    c
+}
+
 impl FeedKey {
     /// Whether Telegram would find this video here: each word begins one in its name or caption.
     fn wants(&self, v: &Video) -> bool {
@@ -211,10 +222,32 @@ impl Model {
             self.order = self.chats.values().filter(|c| c.order > 0).map(|c| c.id).collect();
             self.order.sort_by_key(|id| Reverse((self.chats[id].order, *id)));
         }
-        self.order.iter().filter_map(|id| self.chats.get(id)).cloned().collect()
+        self.order.iter().filter_map(|id| self.chats.get(id)).map(named).collect()
+    }
+
+    /// Chats that are not on the main list, as archived ones are, by name.
+    pub fn chats_beside(&self, wanted: impl Fn(i64) -> bool) -> Vec<Chat> {
+        let mut all: Vec<Chat> = self.chats.values().filter(|c| c.order <= 0 && !c.secret && wanted(c.id)).map(named).collect();
+        all.sort_by(|a, b| (&a.title, a.id).cmp(&(&b.title, b.id)));
+        all
+    }
+
+    /// Whether TDLib knows this chat by now, and can be asked about it.
+    pub fn knows(&self, id: i64) -> bool {
+        self.chats.contains_key(&id)
+    }
+
+    /// Keeps a list that is still looked at from making room for others.
+    pub fn keep(&mut self, key: &FeedKey) {
+        if let Some(f) = self.feeds.get_mut(key) {
+            f.used = now();
+        }
     }
 
     pub fn chat_title(&self, id: i64) -> &str {
+        if id != 0 && id == crate::shelf::saved() {
+            return SAVED;
+        }
         self.chats.get(&id).map_or("", |c| &c.title)
     }
 
@@ -1042,6 +1075,8 @@ impl Core {
     pub fn sign_out(&self) {
         if let Some(td) = self.td() {
             td.send(json!({"@type": "logOut"}));
+            // The next account has other chats.
+            self.store.edit(|d| d.settings.chats = Default::default());
         }
     }
 
@@ -1217,6 +1252,17 @@ mod tests {
         assert!(m.deleted(&told(true, false, 1)).contains(&(1, 50)));
         assert_eq!(ids(&m.feeds[&key]), [40]);
         assert!(!m.arrived(&message(1, 50, "Gone.mkv")), "and does not come back");
+    }
+
+    #[test]
+    fn a_chat_off_the_main_list_is_found_when_wanted() {
+        let mut m = listing(&[]);
+        m.chats.get_mut(&1).unwrap().order = 5;
+        m.order_stale = true;
+        assert_eq!(m.chats().iter().map(|c| c.id).collect::<Vec<_>>(), [1]);
+        assert_eq!(m.chats_beside(|_| true).iter().map(|c| c.id).collect::<Vec<_>>(), [2], "neither the one on it nor the secret one");
+        assert!(m.chats_beside(|id| id == 9).is_empty());
+        assert!(m.knows(2) && !m.knows(9));
     }
 
     #[test]

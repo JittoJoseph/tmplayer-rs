@@ -8,6 +8,7 @@ pub mod motion;
 mod parts;
 pub mod player;
 mod settings;
+mod sources;
 pub mod theme;
 mod title;
 mod wheel;
@@ -28,7 +29,7 @@ use crate::mpv::Mpv;
 use crate::names::Name;
 use crate::os;
 use crate::rows::{self, Entry, Pick};
-use crate::shelf::{gather, Item, Names, Shelf, Title};
+use crate::shelf::{gather, wanted, Item, Names, Shelf, Title};
 use crate::store::{now, Listed};
 use crate::update::{State, Updates};
 use parts::{disc, hole, lift, raised, ring, words, Flow};
@@ -41,12 +42,23 @@ enum Page {
     /// Every title, narrowed to a kind or a language.
     Browse,
     Chats,
+    /// Which chats the library is made from.
+    Sources,
     List,
     Search,
     Downloads,
     Settings,
     Chat(i64),
     Title(String),
+}
+
+/// How much of the library is here.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Far {
+    Coming,
+    /// As much as was asked for, and there is more.
+    Enough,
+    All,
 }
 
 /// What fills the window, and gives way to another with a movement.
@@ -135,6 +147,7 @@ pub struct Screens {
     copies: HashMap<String, String>,
     /// How many of the latest videos are asked for.
     reach: usize,
+    far: Far,
     folder: (crossbeam_channel::Sender<String>, crossbeam_channel::Receiver<String>),
 }
 
@@ -172,6 +185,8 @@ pub struct Drawn {
 
 /// How many of the latest videos Home is made from. Browse asks for more at its end.
 const LIBRARY: usize = 1000;
+/// Up to so many chosen chats are each asked for their own videos, which goes further back.
+const FEW: usize = 12;
 const TOP: f32 = 68.0;
 /// The middle of the bar.
 const BAR: f32 = 32.0;
@@ -202,6 +217,14 @@ fn beside(from: Rect, all: &[(egui::Id, Rect)], down: bool) -> Option<egui::Id> 
     past.into_iter().filter(|(_, r)| gap(r) < near + 110.0).min_by(|a, b| cost(&a.1).total_cmp(&cost(&b.1))).map(|s| s.0)
 }
 
+/// Both lists as one, each message once as the first has it, the newest first.
+fn together(mut a: Vec<Arc<Video>>, b: Vec<Arc<Video>>) -> Vec<Arc<Video>> {
+    let mut have: std::collections::HashSet<_> = a.iter().map(|v| (v.chat, v.message)).collect();
+    a.extend(b.into_iter().filter(|v| have.insert((v.chat, v.message))));
+    a.sort_by_key(|v| std::cmp::Reverse((v.date, v.message)));
+    a
+}
+
 impl Screens {
     pub fn new(core: Arc<Core>, updates: Arc<Updates>, wake: impl Fn() + Clone + Send + Sync + 'static) -> Screens {
         let home = core.places.home.clone();
@@ -213,6 +236,7 @@ impl Screens {
             pick: Pick::default(),
             copies: HashMap::new(),
             reach: LIBRARY,
+            far: Far::Coming,
             core,
             names: Names::default(),
             known: HashMap::new(),
@@ -594,12 +618,8 @@ impl Screens {
     }
 
     fn learn(&mut self, t: &Arc<Title>) {
-        let Some(had) = self.known.get(&t.key) else {
-            self.known.insert(t.key.clone(), t.clone());
-            return;
-        };
         let mut items = t.items.clone();
-        for i in &had.items {
+        for i in self.known.get(&t.key).iter().flat_map(|had| &had.items) {
             match items.iter_mut().find(|j| (j.video.chat, j.video.message) == (i.video.chat, i.video.message)) {
                 // The one that TDLib can still show a picture of.
                 Some(j) if j.video.file == 0 => *j = i.clone(),
@@ -608,6 +628,7 @@ impl Screens {
             }
         }
         items.sort_by_key(|i| std::cmp::Reverse((i.video.date, i.video.message)));
+        wanted(&mut items, &self.core.store.get().settings.chats);
         self.known.insert(t.key.clone(), Arc::new(Title { key: t.key.clone(), name: t.name.clone(), items }));
     }
 
@@ -632,7 +653,14 @@ impl Screens {
             return None;
         }
         let key = n.key();
-        let has = self.known.get(&key).is_some_and(|t| t.items.iter().any(|i| (i.video.chat, i.video.message) == (v.chat, v.message)));
+        let had = self.known.get(&key);
+        let has = had.is_some_and(|t| t.items.iter().any(|i| (i.video.chat, i.video.message) == (v.chat, v.message)));
+        if let Some(t) = had.filter(|_| !has && !self.core.store.get().settings.chats.takes(v.chat)) {
+            // Begun in a chat that is not wanted any more: it has its place, and is no version for others.
+            let mut t = (**t).clone();
+            t.items.push(Item { video: v.clone(), name: n });
+            return Some(Arc::new(t));
+        }
         if !has {
             self.learn(&Arc::new(Title { key: key.clone(), name: n.clone(), items: vec![Item { video: v.clone(), name: n }] }));
         }
@@ -651,27 +679,109 @@ impl Screens {
         if !loading && !done && found.len() < 1000 {
             self.core.more(&feed);
         }
+        // Each title leaves out what is not wanted, so one begun in such a chat has its episodes.
         if !found.is_empty() {
-            self.shelf(&feed, &found);
+            self.shelf(&FeedKey::Everywhere(format!("\u{0}{}", t.name.title)), &found);
         }
         Some((self.known.get(key).cloned().unwrap_or(t), loading || !done))
     }
 
-    /// The latest videos of every chat, more of them coming in as they load.
+    /// Without what is from a chat that is not wanted.
+    fn from_sources(&self, mut videos: Vec<Arc<Video>>) -> Vec<Arc<Video>> {
+        let d = self.core.store.get();
+        if !d.settings.chats.all() {
+            videos.retain(|v| d.settings.chats.takes(v.chat));
+        }
+        videos
+    }
+
+    /// The same, and the rest is known of as well: what was begun there has a next episode.
+    fn chosen(&mut self, videos: Vec<Arc<Video>>) -> Vec<Arc<Video>> {
+        if !self.core.store.get().settings.chats.all() {
+            self.shelf(&FeedKey::Everywhere("\u{0}all".into()), &videos);
+        }
+        self.from_sources(videos)
+    }
+
+    /// Other chats were chosen: everything is put together anew.
+    fn sources_changed(&mut self) {
+        let chats = self.core.store.get().settings.chats.clone();
+        for t in self.known.values_mut() {
+            if t.items.iter().any(|i| !chats.takes(i.video.chat)) {
+                wanted(&mut Arc::make_mut(t).items, &chats);
+            }
+        }
+        self.shelves.clear();
+        self.home.stale = true;
+        // Titles on the way back get the videos of a chat that is in again.
+        self.latest();
+    }
+
+    /// The latest videos of the chosen chats, asked of each by itself, and how far that is.
+    fn latest_of_few(&mut self, chats: &std::collections::BTreeSet<i64>) -> (Vec<Arc<Video>>, Far) {
+        let share = (self.reach / chats.len().max(1)).max(200);
+        let (mut all, mut far) = (vec![], Far::All);
+        for chat in chats {
+            let key = FeedKey::Chat(*chat, String::new());
+            let (have, loading, done) = {
+                let mut m = self.core.model();
+                // One that was left is never heard of again.
+                if !m.knows(*chat) {
+                    continue;
+                }
+                m.keep(&key);
+                let Some(f) = m.feed(&key) else {
+                    drop(m);
+                    self.core.more(&key);
+                    far = Far::Coming;
+                    continue;
+                };
+                all.extend_from_slice(f.videos());
+                (f.videos().len(), f.loading(), f.done())
+            };
+            if done {
+                continue;
+            }
+            if loading || have < share {
+                far = Far::Coming;
+                if !loading {
+                    self.core.more(&key);
+                }
+            } else if far == Far::All {
+                far = Far::Enough;
+            }
+        }
+        (all, far)
+    }
+
+    /// The latest videos of every chat, or of those chosen, more of them coming in as they load.
     fn latest(&mut self) -> Arc<Shelf> {
         let key = FeedKey::Everywhere(String::new());
         let (videos, loading, done) = match self.core.model().feed(&key) {
             Some(f) => (f.videos().to_vec(), f.loading(), f.done()),
             None => (vec![], false, false),
         };
-        if !loading && !done && videos.len() < self.reach {
+        let chats = self.core.store.get().settings.chats.clone();
+        let few = chats.only && chats.chats.len() <= FEW;
+        // Where much is left out, it takes more to have as much.
+        let deep = if chats.all() || few { self.reach } else { self.reach * 3 };
+        let here = if chats.all() { videos.len() } else { videos.iter().filter(|v| chats.takes(v.chat)).count() };
+        let go = !done && here < self.reach && videos.len() < deep;
+        if go && !loading {
             self.core.more(&key);
         }
+        self.far = if go { Far::Coming } else if done { Far::All } else { Far::Enough };
+        let own = if few {
+            let (own, far) = self.latest_of_few(&chats.chats);
+            self.far = far;
+            own
+        } else {
+            vec![]
+        };
         if !done && videos.len() < self.before.len() {
             // What was here last time stays until Telegram has sent as much.
-            let have: std::collections::HashSet<_> = videos.iter().map(|v| (v.chat, v.message)).collect();
-            let mut both = videos;
-            both.extend(self.before.iter().filter(|v| !have.contains(&(v.chat, v.message))).cloned());
+            let before = self.before.clone();
+            let both = self.chosen(together(videos, [own, before].concat()));
             return self.shelf(&FeedKey::Everywhere("\u{0}".into()), &both);
         }
         if videos.len() != self.saved {
@@ -684,6 +794,7 @@ impl Screens {
                 }
             });
         }
+        let videos = self.chosen(if own.is_empty() { videos } else { together(videos, own) });
         self.shelf(&key, &videos)
     }
 
@@ -906,6 +1017,7 @@ impl Screens {
                 Page::Home => self.home(ui, &mut f),
                 Page::Browse => self.browse(ui, &mut f),
                 Page::Chats => self.chats(ui, &mut f),
+                Page::Sources => self.sources(ui, &mut f),
                 Page::List => self.list(ui, &mut f),
                 Page::Search => self.search(ui, &mut f),
                 Page::Downloads => self.downloads(ui, &mut f),
@@ -991,7 +1103,7 @@ impl Screens {
         }
         let middle = full.top() + BAR;
         let at = match page {
-            Page::Chat(_) | Page::Chats | Page::Downloads => Page::Settings,
+            Page::Chat(_) | Page::Chats | Page::Sources | Page::Downloads => Page::Settings,
             Page::Title(_) => self.pages.iter().rev().find(|p| !matches!(p, Page::Title(_) | Page::Chat(_))).cloned().unwrap_or(Page::Home),
             p => p.clone(),
         };
@@ -1553,6 +1665,13 @@ fn qr(ui: &mut Ui, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_lists_make_one() {
+        let v = |chat, message, date, file| Arc::new(Video { chat, message, date, file, ..Default::default() });
+        let all = together(vec![v(1, 9, 90, 7), v(2, 5, 50, 7)], vec![v(1, 9, 90, 0), v(1, 7, 70, 7), v(1, 7, 70, 7), v(2, 1, 10, 7)]);
+        assert_eq!(all.iter().map(|v| (v.date, v.file)).collect::<Vec<_>>(), [(90, 7), (70, 7), (50, 7), (10, 7)]);
+    }
 
     #[test]
     fn up_and_down_find_the_nearest_row() {

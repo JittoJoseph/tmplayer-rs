@@ -4,14 +4,14 @@ use super::*;
 
 impl Screens {
     /// The name of a page, under the bar, for one that the bar does not name.
-    fn page_name(&mut self, ui: &Ui, f: &mut Flow, name: &str) {
+    pub(super) fn page_name(&mut self, ui: &Ui, f: &mut Flow, name: &str) {
         f.y = TOP + 34.0;
         let g = words(ui.painter(), name, theme::display(34.0), theme::TEXT, f.inner(), 1);
         ui.painter().galley(f.at(f.gutter), g, theme::TEXT);
         f.y += 64.0;
     }
 
-    fn line(&mut self, ui: &Ui, f: &mut Flow, text: &str) {
+    pub(super) fn line(&mut self, ui: &Ui, f: &mut Flow, text: &str) {
         let g = words(ui.painter(), text, theme::body(16.0), theme::SOFT, f.inner().min(620.0), 4);
         let h = g.size().y;
         ui.painter().galley(f.at(f.gutter), g, theme::SOFT);
@@ -64,23 +64,23 @@ impl Screens {
         ui.set_opacity(whole * t);
         self.posters(ui, f, &list, "browse");
         ui.set_opacity(whole);
-        let (loading, done, have) = self.core.model().feed(&FeedKey::Everywhere(String::new())).map_or((true, false, 0), |x| (x.loading(), x.done(), x.videos().len()));
-        if done {
-            if list.is_empty() {
-                if self.pick == Pick::default() {
-                    self.blank(ui, f, icon::BROWSE, "No titles here yet", "They come from the videos in your chats.");
-                } else {
-                    self.blank(ui, f, icon::BROWSE, "Nothing matches these filters", "");
-                }
-            }
-            return;
-        }
         // Further back, as far as is sensible to look everything up.
         let near = f.origin.y + f.y < f.screen.bottom() + 900.0;
-        if near && !loading && have >= self.reach && self.reach < 3000 {
+        if near && self.far == Far::Enough && self.reach < 3000 {
             self.reach += 500;
+            self.far = Far::Coming;
         }
-        if have < self.reach {
+        if self.far != Far::Coming {
+            if list.is_empty() {
+                if self.pick != Pick::default() {
+                    self.blank(ui, f, icon::BROWSE, "Nothing matches these filters", "");
+                } else if self.core.store.get().settings.chats.all() {
+                    self.blank(ui, f, icon::BROWSE, "No titles here yet", "They come from the videos in your chats.");
+                } else {
+                    self.blank(ui, f, icon::BROWSE, "No titles here yet", "They come from the chats you chose in Settings, under Telegram.");
+                }
+            }
+        } else {
             let r = Rect::from_center_size(pos2(f.origin.x + f.width / 2.0, f.origin.y + f.y + 24.0), egui::Vec2::splat(28.0));
             if r.intersects(f.screen) {
                 egui::Spinner::new().size(28.0).color(theme::SOFT).paint_at(ui, r);
@@ -203,6 +203,8 @@ impl Screens {
             Some(x) => (x.videos().to_vec(), x.loading(), x.done(), x.error.clone()),
             None => (vec![], false, false, None),
         };
+        // A chat that is looked at by itself shows what it has.
+        let videos = if matches!(key, FeedKey::Everywhere(_)) { self.from_sources(videos) } else { videos };
         let shelf = self.shelf(key, &videos);
         let both = !shelf.titles.is_empty() && !shelf.clips.is_empty();
         let clips = if both { self.clips } else { shelf.titles.is_empty() };
